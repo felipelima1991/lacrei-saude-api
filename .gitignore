@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.coverage
+coverage.xml
+htmlcov/
+.ruff_cache/
+staticfiles/
+logs/*.log
+*.sqlite3
+.idea/
+.vscode/

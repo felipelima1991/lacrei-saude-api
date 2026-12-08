@@ -1,0 +1,38 @@
+target-version = "py313"
+line-length = 100
+extend-exclude = ["**/migrations/*"]
+
+[lint]
+# Conjunto rigoroso, mas pragmático para Django/DRF.
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "N",        # pep8-naming
+    "UP",       # pyupgrade
+    "B",        # bugbear
+    "S",        # bandit (segurança)
+    "C4",       # comprehensions
+    "DJ",       # flake8-django
+    "SIM",      # simplify
+    "RET",      # return
+    "PTH",      # pathlib
+    "ERA",      # código comentado
+    "PL",       # pylint
+    "RUF",
+]
+ignore = [
+    "RUF012",   # atributos de classe mutáveis são idiomáticos em Meta/serializers do Django
+    "PLR0913",  # muitos argumentos — tolerado em construtores de serviço
+]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106", "PLR2004"]  # asserts e senhas fake em testes
+"config/settings/*.py" = ["F405", "F403"]            # star-import do base nos ambientes
+
+[lint.isort]
+known-first-party = ["apps", "config"]
+
+[format]
+quote-style = "double"
+docstring-code-format = true

@@ -1,0 +1,48 @@
+[project]
+name = "lacrei-saude-api"
+version = "0.1.0"
+description = "API RESTful de gerenciamento de consultas médicas — desafio técnico Lacrei Saúde"
+authors = [{ name = "Felipe Lima" }]
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "django (>=5.2,<5.3)",                       # LTS da linha 5.x (suporte até abr/2028)
+    "djangorestframework (>=3.16,<4.0)",
+    "djangorestframework-simplejwt (>=5.5,<6.0)",
+    "drf-spectacular (>=0.28,<1.0)",
+    "django-cors-headers (>=4.7,<5.0)",
+    "django-filter (>=25.1)",
+    "django-environ (>=0.12,<1.0)",
+    "psycopg[binary] (>=3.2,<4.0)",              # driver Postgres moderno (psycopg 3)
+    "nh3 (>=0.2.21,<1.0)",                       # sanitização HTML (sucessor recomendado do bleach, que está deprecated)
+    "python-json-logger (>=3.3,<4.0)",           # logs estruturados em JSON
+    "gunicorn (>=23.0,<24.0)",
+]
+
+[tool.poetry]
+package-mode = false
+
+[tool.poetry.group.dev.dependencies]
+ruff = ">=0.12"
+coverage = { version = ">=7.8", extras = ["toml"] }
+
+[tool.coverage.run]
+source = ["apps", "config"]
+branch = true
+omit = [
+    "*/migrations/*",
+    "*/tests/*",
+    "config/asgi.py",
+    "config/wsgi.py",
+    "config/settings/prod.py",
+    "manage.py",
+]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = true
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
