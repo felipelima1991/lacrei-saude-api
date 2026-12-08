@@ -1,11 +1,365 @@
-# Lacrei Saúde — API de Consultas Médicas
+# Lacrei Saúde: API de Consultas Médicas
 
-> 🚧 Em construção (Fase 1/5: arquitetura e setup). O README completo chega na Fase 5.
+[![CI](https://github.com/felipelima1991/felipe-data-portfolio/actions/workflows/lacrei-api-ci.yml/badge.svg)](https://github.com/felipelima1991/felipe-data-portfolio/actions/workflows/lacrei-api-ci.yml)
+![Python](https://img.shields.io/badge/python-3.13-blue)
+![Django](https://img.shields.io/badge/django-5.2%20LTS-0c4b33)
+![Cobertura](https://img.shields.io/badge/cobertura-99%25-brightgreen)
 
-## Setup rápido
+API RESTful para gerenciar profissionais de saúde, pacientes, consultas e cobranças com
+split de pagamento, feita para o desafio técnico de voluntariado da Lacrei Saúde.
+O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
+
+**Em 2 minutos:** `docker compose up`, `seed_demo` e Swagger em
+`http://localhost:8000/api/docs/` ([passo a passo](#como-rodar)).
+
+## Sumário
+
+- [Destaques](#destaques)
+- [Decisões de domínio](#decisões-de-domínio)
+- [Arquitetura](#arquitetura)
+- [Endpoints](#endpoints)
+- [Como rodar](#como-rodar)
+- [Testes](#testes)
+- [Segurança](#segurança)
+- [Pagamentos com split (Asaas)](#pagamentos-com-split-asaas)
+- [CI/CD, deploy na AWS e rollback](#cicd-deploy-na-aws-e-rollback)
+- [ADR e troubleshooting (diário de bordo)](#adr-e-troubleshooting-diário-de-bordo)
+- [Limitações e melhorias propostas](#limitações-e-melhorias-propostas)
+
+## Destaques
+
+- **Nome social como identificador principal** de profissionais e pacientes.
+- **CPF write-only:** a API recebe o CPF, mas nunca o devolve inteiro. Ele não aparece
+  em respostas, listagens, logs, admin nem no schema OpenAPI.
+- **Erros 100% em JSON** num formato único, inclusive 404 e 500 fora do DRF.
+- **Sem agendamento duplo nem cobrança dupla sob concorrência**, garantido no banco e
+  testado com threads reais.
+- **188 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
+  desenvolvimento virou um teste de regressão, e a suíte foi validada por mutação
+  (12 de 12 bugs reintroduzidos foram detectados).
+- **Pipeline com rollback em três camadas** e imagens imutáveis por SHA.
+
+## Decisões de domínio
+
+| Decisão | Motivo |
+|---|---|
+| `social_name` é o identificador das pessoas; não existe campo "nome civil" | É o nome pelo qual a pessoa escolhe ser chamada. Dado que não é coletado não pode vazar (LGPD, art. 6º, III: minimização). |
+| `notes` (observações clínicas) só aparece no detalhe da consulta | É dado pessoal sensível de saúde (LGPD, art. 5º, II). Listagens não precisam dele. |
+| CPF do paciente é write-only e imutável | Só o gateway de pagamento precisa dele. Mudá-lo dessincronizaria o cliente no Asaas. |
+| Sem filtro `?cpf=` | Query strings acabam em logs de ALB e CDN, fora do controle da aplicação. |
+| Consulta tem `status` (`scheduled`, `completed`, `cancelled`) | Cancelar libera o horário; só consultas agendadas podem ser cobradas. |
+| `price` em Decimal; 0 = consulta gratuita | Dinheiro nunca em float. Consultas gratuitas existem e não geram cobrança. |
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    Client[Cliente / Frontend] -->|HTTPS + JWT| ALB[ALB]
+    ALB --> API[Django + DRF<br/>gunicorn, ECS Fargate]
+    Asaas[Asaas] -->|webhook + token| ALB
+    API -->|ORM| DB[(PostgreSQL 16<br/>RDS)]
+    API -->|httpx| Asaas
+    API -->|logs JSON| CW[CloudWatch]
+```
+
+Cada app Django é um contexto de domínio. As dependências apontam num só sentido:
+`payments` → `appointments` → `professionals` / `patients` → `core`.
+
+```
+02-lacrei-saude-api/
+├── apps/
+│   ├── core/            # modelo base (UUID), sanitização, erros, logs, healthcheck, OpenAPI
+│   ├── professionals/   # profissionais de saúde
+│   ├── patients/        # pacientes (cadastro mínimo)
+│   ├── appointments/    # consultas
+│   └── payments/        # cobrança e split
+│       └── services/
+│           ├── asaas_service.py    # integração com o Asaas (único lugar que conhece a API dele)
+│           └── payment_service.py  # regras de negócio de cobrança e webhook
+├── config/settings/     # base, dev, test, prod (12-factor, tudo via variáveis de ambiente)
+├── docs/asaas-split.md  # fluxo de pagamento, diagramas e checklist do Asaas
+├── docker/entrypoint.sh
+├── Dockerfile           # multi-stage: builder -> dev -> runtime (não-root)
+└── docker-compose.yml
+```
+
+**Stack:** Python 3.13, Django 5.2 LTS, Django REST Framework, SimpleJWT, PostgreSQL 16,
+drf-spectacular, Poetry, Ruff, Coverage.py, Docker, GitHub Actions.
+
+## Endpoints
+
+Todas as rotas de `/api/v1/` exigem `Authorization: Bearer <token>`, exceto as de
+autenticação e o webhook (que usa o próprio token). A documentação interativa fica em
+`/api/docs/` (Swagger), `/api/redoc/` e `/api/schema/`, todas públicas.
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `GET` | `/api/health/` | Healthcheck da aplicação e do banco (público) |
+| `POST` | `/api/v1/auth/token/` | Obtém `access` (15 min) e `refresh` (limite de 5 tentativas/min) |
+| `POST` | `/api/v1/auth/token/refresh/` | Renova o `access` (com rotação do `refresh`) |
+| `GET` `POST` | `/api/v1/professionals/` | Lista (filtros `social_name`, `profession`) e cadastra |
+| `GET` `PUT` `PATCH` `DELETE` | `/api/v1/professionals/{id}/` | Detalha, atualiza e remove (409 se houver consultas) |
+| `GET` | `/api/v1/professionals/{id}/appointments/` | **Consultas de um profissional** |
+| `GET` `POST` | `/api/v1/patients/` | Lista (sem CPF) e cadastra |
+| `GET` `PUT` `PATCH` `DELETE` | `/api/v1/patients/{id}/` | Detalha (CPF mascarado), atualiza e remove |
+| `GET` `POST` | `/api/v1/appointments/` | Lista (filtros `professional_id`, `patient_id`, `status`, `date_after`, `date_before`) e agenda |
+| `GET` `PUT` `PATCH` `DELETE` | `/api/v1/appointments/{id}/` | Detalha, atualiza e remove |
+| `POST` | `/api/v1/appointments/{id}/charge/` | Gera a cobrança com split (idempotente) |
+| `GET` | `/api/v1/payments/`, `/api/v1/payments/{id}/` | Consulta cobranças (somente leitura) |
+| `POST` | `/api/v1/webhooks/asaas/` | Recebe eventos do Asaas |
+
+A busca de consultas por profissional funciona das duas formas pedidas no desafio:
+`GET /api/v1/professionals/{id}/appointments/` e `GET /api/v1/appointments/?professional_id={id}`.
+
+Formato de erro, igual em todas as rotas:
+
+```json
+{
+  "error": {
+    "status_code": 400,
+    "code": "validation_error",
+    "message": "Dados inválidos.",
+    "details": {"date": ["A consulta deve ser agendada para uma data futura."]}
+  }
+}
+```
+
+## Como rodar
+
+### Com Docker (recomendado)
+
+Pré-requisito: Docker com Compose v2.
 
 ```bash
 cp .env.example .env
+# Gere uma chave e coloque em DJANGO_SECRET_KEY no .env:
+python -c "import secrets; print(secrets.token_urlsafe(64))"
+
 docker compose up --build
-curl http://localhost:8000/api/health/
 ```
+
+Em outro terminal, crie dados de demonstração e um usuário `demo`:
+
+```bash
+docker compose exec api python manage.py seed_demo --password 'Escolha-Uma-Senha!'
+```
+
+Abra `http://localhost:8000/api/docs/`, faça `POST /api/v1/auth/token/` com
+`demo` e a senha escolhida, clique em **Authorize** e cole o `access`.
+
+Para validar a imagem de produção localmente (gunicorn, usuário não-root, settings de
+produção) na porta 8001:
+
+```bash
+docker compose --profile prod up --build api-prod
+```
+
+### Sem Docker (Poetry)
+
+Pré-requisitos: Python 3.13, Poetry 2 e um PostgreSQL 16 acessível.
+
+```bash
+poetry install
+cp .env.example .env   # ajuste DATABASE_URL para o seu Postgres (ex.: host localhost)
+poetry run python manage.py migrate
+poetry run python manage.py seed_demo
+poetry run python manage.py runserver
+```
+
+### Variáveis de ambiente principais
+
+| Variável | Para que serve |
+|---|---|
+| `DJANGO_SETTINGS_MODULE` | `config.settings.dev`, `.test` ou `.prod` |
+| `DJANGO_SECRET_KEY` | Obrigatória. Nunca versionada. |
+| `DATABASE_URL` | Conexão com o Postgres |
+| `DJANGO_ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` | Listas explícitas, sem curinga |
+| `ASAAS_GATEWAY` | `mock` (padrão, sem rede) ou `http` |
+| `ASAAS_PLATFORM_FEE_PERCENT` | Percentual retido pela plataforma (padrão 10) |
+| `ASAAS_WEBHOOK_TOKEN` | Token do webhook. Vazio = webhook recusa tudo. |
+
+A lista completa e comentada está em [`.env.example`](.env.example).
+
+## Testes
+
+```bash
+# Com Docker
+docker compose exec -e DJANGO_SETTINGS_MODULE=config.settings.test api \
+  sh -c "coverage run manage.py test && coverage report"
+
+# Com Poetry
+DJANGO_SETTINGS_MODULE=config.settings.test poetry run coverage run manage.py test
+poetry run coverage report
+```
+
+O build falha abaixo de 85% de cobertura (`fail_under`). A suíte roda contra PostgreSQL,
+não SQLite, porque depende de recursos do banco (constraint parcial e `SELECT ... FOR UPDATE`).
+
+| Área | O que é coberto |
+|---|---|
+| CRUD e regras | Todos os endpoints, filtros, paginação, validações, `PROTECT` (409) |
+| Autenticação | JWT obrigatório em todas as rotas protegidas, token inválido, refresh com rotação, limite de tentativas no login |
+| XSS e SQL injection | Payloads com tags, handlers, entidades codificadas e duplamente codificadas; SQLi em filtros e no corpo |
+| LGPD | CPF ausente de respostas, listagens, schema e logs; observações fora das listagens |
+| Concorrência | 8 agendamentos simultâneos geram 1 consulta; 6 cobranças simultâneas geram 1 chamada ao provedor (`TransactionTestCase` + threads) |
+| Pagamentos | Split com centavos exatos, idempotência, rollback em falha do provedor, webhook (token, duplicatas, eventos fora de ordem) |
+| Gateway Asaas | Payload, headers, erros 4xx/5xx, timeout e ausência de dados pessoais no log, com `httpx.MockTransport` |
+| Documentação | Schema OpenAPI válido, formato de erro em todas as operações |
+
+**Validação por mutação:** cada bug corrigido no desenvolvimento foi reintroduzido, um por
+vez, para confirmar que algum teste falha. Os 12 foram detectados.
+
+## Segurança
+
+| Risco (OWASP Top 10 2021) | Mitigação |
+|---|---|
+| A01 Controle de acesso | JWT obrigatório por padrão (`IsAuthenticated` global; exceções explícitas). UUID como chave primária impede enumeração de registros (IDOR por sequência). |
+| A02 Falhas criptográficas | HSTS, redirecionamento para HTTPS e cookies `Secure` em produção. Segredos só por variável de ambiente. Hash de senha padrão do Django (PBKDF2). |
+| A03 Injeção | Somente ORM, sem SQL cru. Texto livre sanitizado com `nh3` (veja ADR-02). Apenas JSON é aceito (formulários dão 415). |
+| A04 Design inseguro | Constraint parcial no banco contra agendamento duplo; lock e `OneToOne` contra cobrança dupla; webhook fecha quando o token não está configurado. |
+| A05 Configuração | `check --deploy` sem warnings no CI; CORS com origens explícitas; Browsable API só em dev; container não-root; docs sem CDN de terceiros. |
+| A07 Autenticação | Access token de 15 min, refresh com rotação, limite de 5 tentativas/min no login, comparação do token do webhook em tempo constante. |
+| A09 Logs e monitoramento | Log de acesso em JSON com `request_id`, sem corpo, query string, token, CPF ou e-mail. IP truncado (/24). Falhas de autenticação em WARNING. |
+
+Headers enviados em todas as respostas: `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`,
+`Cross-Origin-Opener-Policy: same-origin`.
+
+## Pagamentos com split (Asaas)
+
+`POST /api/v1/appointments/{id}/charge/` cria o cliente no Asaas (na primeira cobrança do
+paciente) e uma cobrança com split: o percentual do profissional vai para a carteira dele
+(`asaas_wallet_id`) e o restante fica com a plataforma. A chamada é idempotente: repeti-la
+devolve a mesma cobrança. O status é atualizado pelo webhook.
+
+Fluxos, diagramas de sequência e decisões: [`docs/asaas-split.md`](docs/asaas-split.md).
+
+> **Transparência sobre o estado da integração.** O gateway padrão é um **mock**
+> (`ASAAS_GATEWAY=mock`), então a API funciona por completo sem conta no Asaas. O
+> gateway HTTP real está implementado e testado contra um servidor simulado, mas
+> **não foi exercitado contra o sandbox do Asaas**: a documentação oficial não estava
+> acessível no ambiente de desenvolvimento. Os nomes de campos assumidos estão listados
+> num [checklist de validação](docs/asaas-split.md#checklist-de-validação-antes-de-asaas_gatewayhttp)
+> e concentrados em um único arquivo.
+
+## CI/CD, deploy na AWS e rollback
+
+### Integração contínua ([`lacrei-api-ci.yml`](../.github/workflows/lacrei-api-ci.yml))
+
+Em todo push e pull request:
+
+1. **Lint:** `ruff check` e `ruff format --check`, com a versão travada no `poetry.lock`.
+2. **Testes:** PostgreSQL 16 como service container; migrations em dia com os models;
+   `check --deploy` com as settings de produção; schema OpenAPI validado; testes com
+   cobertura mínima de 85%.
+3. **Imagem:** build da imagem de runtime e smoke test (healthcheck, usuário não-root,
+   401 sem token, assets do Swagger servidos).
+4. **Publicação** (só na `main`): imagem no GHCR com tag imutável `sha-<commit>`.
+
+O Dependabot abre PRs semanais para dependências Python, imagem base e actions.
+
+### Deploy ([`lacrei-api-deploy.yml`](../.github/workflows/lacrei-api-deploy.yml))
+
+Disparado manualmente, escolhendo o ambiente (`staging` ou `production`) e a tag
+`sha-<commit>`. Produção exige aprovação manual (GitHub Environments). A autenticação na
+AWS usa OIDC, sem chaves estáticas.
+
+```mermaid
+flowchart LR
+    A[main: CI verde] --> B[Imagem sha-abc no GHCR]
+    B -->|deploy manual| C[Staging]
+    C -->|aprovação| D[Produção]
+```
+
+Etapas: promove a imagem do GHCR para o ECR (mesmo digest, sem rebuild), registra uma
+nova task definition, roda as migrations numa task one-off, atualiza o serviço ECS e faz
+um smoke test.
+
+Infraestrutura alvo: ECS Fargate atrás de um ALB (health check em `/api/health/`), RDS
+PostgreSQL com criptografia em repouso (KMS), segredos no Secrets Manager e logs no
+CloudWatch. Staging e produção são contas ou ambientes separados, com a mesma imagem.
+
+### Estratégia de rollback
+
+| Camada | Gatilho | Ação | Tempo |
+|---|---|---|---|
+| 1. Circuit breaker do ECS | Novas tasks não ficam saudáveis no ALB | O ECS volta sozinho para a versão anterior | Automático |
+| 2. Workflow de deploy | Smoke test pós-deploy falha | Reaplica a task definition capturada antes do deploy | Automático |
+| 3. Manual | Problema percebido depois | Rodar o deploy com o `sha-` anterior | Minutos |
+
+Pré-condições que tornam o rollback seguro:
+
+- **Imagens imutáveis:** toda versão é um `sha-<commit>`; nunca se implanta `:latest`.
+- **Migrations expand/contract:** cada migration é compatível com o código da versão
+  anterior (adicionar coluna antes de usá-la; remover só na versão seguinte). Assim o
+  rollback do código nunca exige rollback do banco.
+- **Migrations antes da troca de versão:** se falharem, o deploy aborta com a versão
+  atual intacta.
+
+Evolução para produção com mais tráfego: blue/green com CodeDeploy (troca de target group
+no ALB e retorno instantâneo).
+
+> Os workflows foram validados com `actionlint` e `shellcheck`, e os passos de CI foram
+> executados localmente. O deploy não foi executado contra uma conta AWS real.
+
+## ADR e troubleshooting (diário de bordo)
+
+### Decisões de arquitetura
+
+**ADR-01: UUID como chave primária.** IDs sequenciais permitem enumerar registros
+(`/patients/1`, `/patients/2`...). UUID v4 elimina isso e permite gerar o ID fora do banco,
+o que ajuda em integrações como o `externalReference` do Asaas. Custo: índices maiores,
+irrelevante neste volume.
+
+**ADR-02: `nh3` em vez de `bleach`.** O `bleach` está obsoleto desde 2023. O `nh3`
+(Rust, recomendado pelos próprios mantenedores do bleach) é o substituto. A API guarda
+**texto puro**: toda tag é removida.
+
+**ADR-03: `on_delete=PROTECT` nas consultas.** Consulta é registro histórico, clínico e
+financeiro. Com `CASCADE`, apagar um profissional apagaria em silêncio o histórico de
+atendimentos de todos os pacientes dele. Com `PROTECT`, a API responde 409 e obriga a
+tratar as consultas antes.
+
+**ADR-04: integridade garantida no banco, não só na aplicação.** A checagem de horário
+ocupado no serializer dá uma mensagem amigável, mas duas requisições simultâneas passam
+por ela ao mesmo tempo. Uma `UniqueConstraint` parcial (`professional + date` quando
+`status = scheduled`) barra a segunda no banco, e a API responde 409.
+
+**ADR-05: Ruff em vez de Flake8 + Black + isort.** Uma ferramenta, uma configuração e
+execução em milissegundos. As regras de segurança do bandit (`S`) entram no mesmo lint.
+
+**ADR-06: gateway de pagamento atrás de uma interface.** O domínio conhece só a interface
+`PaymentGateway`. O mock permite desenvolver e testar sem conta no provedor, e trocar de
+provedor ou corrigir um campo da API do Asaas não afeta o resto do código.
+
+**ADR-07: settings divididos e 12-factor.** `base`, `dev`, `test` e `prod`, com toda
+configuração sensível vinda de variáveis de ambiente (`django-environ`).
+
+### Problemas encontrados e resolvidos
+
+| # | Problema | Causa | Solução |
+|---|---|---|---|
+| 1 | Com o banco fora, o healthcheck devolvia 500 em HTML, não 503 em JSON | `ATOMIC_REQUESTS` abre a transação antes da view; o erro de conexão escapava do `try` | Healthcheck fora das transações automáticas (`non_atomic_requests`) |
+| 2 | `"Rua A & B"` era gravado como `"Rua A &amp; B"` | `nh3.clean` escapa entidades | Remover tags e desfazer o escape em loop até o texto estabilizar |
+| 3 | 404 com `code: "error"` e mensagem vazia | O handler lia o `Http404` original, que o DRF converte internamente | Traduzir `Http404` e `PermissionDenied` antes de montar o erro |
+| 4 | Horário duplicado retornava "Os campos professional, date devem criar um set único." | O DRF gera um validador automático a partir da constraint | Desligar o validador automático e validar com mensagem clara |
+| 5 | Cada erro 4xx aparecia 2 a 3 vezes no log | Middleware, `django.request` e gunicorn registravam o mesmo evento | Middleware como fonte única; `django.request` só para 5xx; gunicorn sem access log |
+| 6 | Webhook com token errado respondia 403 com `code: authentication_failed` | O DRF só responde 401 quando a autenticação anuncia o header `WWW-Authenticate` | Classe de autenticação dedicada para o webhook |
+| 7 | Swagger abria em branco em produção | gunicorn não serve arquivos estáticos | WhiteNoise, com compressão e cache `immutable` |
+| 8 | A biblioteca `httpx` registrava a URL completa de cada chamada | Log em nível INFO por padrão | Logger do `httpx` em WARNING: um futuro `?cpfCnpj=` não vaza para o log |
+| 9 | `dev.py` e `test.py` alteravam os dicionários de `base.py` | `import *` copia a referência, não o dicionário | `copy.deepcopy` antes de alterar |
+
+## Limitações e melhorias propostas
+
+- **Permissões por papel:** hoje qualquer usuário autenticado acessa todos os registros.
+  Próximo passo: papéis (admin, profissional, paciente), com profissionais vendo só as
+  próprias consultas (permissão por objeto).
+- **Integração Asaas real:** validar o [checklist](docs/asaas-split.md#checklist-de-validação-antes-de-asaas_gatewayhttp)
+  contra o sandbox; implementar reconciliação após timeout (busca por
+  `externalReference`) e busca de cliente por CPF antes de criar.
+- **Chamada ao provedor dentro da transação:** a consulta fica travada durante a chamada
+  ao Asaas (até 10 s). Em escala, usar o padrão *outbox* com fila (SQS/Celery) e retry.
+- **CPF em texto no banco:** protegido pela criptografia em repouso do RDS (KMS). Um
+  próximo nível seria criptografia por campo com um índice de hash para a unicidade.
+- **Auditoria:** trilha de quem alterou o quê (por exemplo, `django-simple-history`).
+- **Observabilidade:** métricas e tracing (OpenTelemetry) além dos logs estruturados.
