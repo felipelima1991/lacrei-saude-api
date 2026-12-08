@@ -7,6 +7,7 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]  # testes m
 
 # Throttling desligado para não gerar flakiness nos testes.
 REST_FRAMEWORK["DEFAULT_THROTTLE_CLASSES"] = []
+REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {"anon": None, "user": None, "auth": None}
 
 LOGGING["root"]["level"] = "CRITICAL"
 for _logger in LOGGING["loggers"].values():

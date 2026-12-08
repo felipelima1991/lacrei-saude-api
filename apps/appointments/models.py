@@ -1,0 +1,46 @@
+from django.db import models
+from django.db.models import Q
+
+from apps.core.models import BaseModel
+from apps.professionals.models import Professional
+
+
+class Appointment(BaseModel):
+    class Status(models.TextChoices):
+        SCHEDULED = "scheduled", "Agendada"
+        COMPLETED = "completed", "Realizada"
+        CANCELLED = "cancelled", "Cancelada"
+
+    date = models.DateTimeField("data e hora", db_index=True)
+    # PROTECT: consulta é registro histórico (clínico e financeiro). Apagar um profissional
+    # não pode apagar em cascata o histórico — a API responde 409 e exige tratar as
+    # consultas antes. CASCADE aqui seria perda silenciosa de dados.
+    professional = models.ForeignKey(
+        Professional,
+        on_delete=models.PROTECT,
+        related_name="appointments",
+        verbose_name="profissional",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.SCHEDULED, db_index=True
+    )
+    # Dado pessoal sensível de saúde (LGPD art. 5º, II): nunca logado, omitido em listagens.
+    notes = models.TextField("observações", blank=True, default="", max_length=2000)
+
+    class Meta:
+        ordering = ["date"]
+        verbose_name = "consulta"
+        verbose_name_plural = "consultas"
+        indexes = [models.Index(fields=["professional", "date"])]
+        constraints = [
+            # Garantia no banco (não só na aplicação) contra agendamento duplo, inclusive
+            # sob concorrência. Consultas canceladas liberam o horário.
+            models.UniqueConstraint(
+                fields=["professional", "date"],
+                condition=Q(status="scheduled"),
+                name="unique_scheduled_slot_per_professional",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.professional.social_name} @ {self.date:%Y-%m-%d %H:%M}"

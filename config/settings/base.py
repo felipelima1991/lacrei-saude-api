@@ -46,6 +46,7 @@ INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "apps.core.middleware.RequestLoggingMiddleware",  # cedo: mede e loga tudo abaixo dele
     "corsheaders.middleware.CorsMiddleware",  # deve vir antes de CommonMiddleware
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -127,8 +128,9 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ],
-    "DEFAULT_THROTTLE_RATES": {"anon": "30/minute", "user": "300/minute"},
-    # Handler de exceções padronizado será plugado na Fase 2 (apps.core.exceptions).
+    "DEFAULT_THROTTLE_RATES": {"anon": "30/minute", "user": "300/minute", "auth": "5/minute"},
+    "EXCEPTION_HANDLER": "apps.core.exceptions.api_exception_handler",
+    "NON_FIELD_ERRORS_KEY": "non_field_errors",
 }
 
 SIMPLE_JWT = {
@@ -182,8 +184,10 @@ LOGGING = {
     "root": {"handlers": ["console"], "level": LOG_LEVEL},
     "loggers": {
         "django": {"handlers": ["console"], "level": LOG_LEVEL, "propagate": False},
-        # django.request loga 4xx/5xx automaticamente
-        "django.request": {"handlers": ["console"], "level": "WARNING", "propagate": False},
+        # O access log estruturado (inclui 4xx e falhas de auth) é o RequestLoggingMiddleware.
+        # django.request fica só para 5xx, que traz o stacktrace — evita log duplicado.
+        "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+        "django.server": {"handlers": ["console"], "level": "ERROR", "propagate": False},
         # django.security loga DisallowedHost, SuspiciousOperation etc.
         "django.security": {"handlers": ["console"], "level": "WARNING", "propagate": False},
         "apps": {"handlers": ["console"], "level": LOG_LEVEL, "propagate": False},
