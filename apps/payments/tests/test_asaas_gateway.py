@@ -1,0 +1,178 @@
+"""Gateway HTTP do Asaas contra um servidor falso (httpx.MockTransport): sem rede real."""
+
+import json
+from datetime import date
+from decimal import Decimal
+
+import httpx
+from django.test import SimpleTestCase, override_settings
+
+from apps.payments.services.asaas_service import (
+    AsaasHttpGateway,
+    ChargeRequest,
+    CustomerData,
+    MockAsaasGateway,
+    PaymentGatewayError,
+    SplitRule,
+    get_gateway,
+)
+
+CUSTOMER = CustomerData(
+    name="Alex Souza", cpf="52998224725", email="alex@mail.com", external_reference="pat-1"
+)
+CHARGE = ChargeRequest(
+    customer_id="cus_1",
+    billing_type="PIX",
+    value=Decimal("199.99"),
+    due_date=date(2026, 12, 20),
+    description="Consulta Psicologia",
+    external_reference="apt-1",
+    split=(SplitRule(wallet_id="wal-1", percent=Decimal("90.00")),),
+)
+
+
+class FakeAsaas:
+    """Registra as requisições e devolve a resposta configurada."""
+
+    def __init__(self, response: httpx.Response | Exception):
+        self.response = response
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+    def gateway(self) -> AsaasHttpGateway:
+        client = httpx.Client(
+            base_url="https://api-sandbox.asaas.com/v3",
+            transport=httpx.MockTransport(self),
+            headers={"access_token": "chave-teste"},
+        )
+        return AsaasHttpGateway(base_url="ignorado", api_key="chave-teste", client=client)
+
+    def body(self, index: int = 0) -> dict:
+        return json.loads(self.requests[index].content)
+
+
+class AsaasHttpGatewayTests(SimpleTestCase):
+    def test_create_customer_payload(self):
+        fake = FakeAsaas(httpx.Response(200, json={"id": "cus_abc"}))
+        self.assertEqual(fake.gateway().create_customer(CUSTOMER), "cus_abc")
+        request = fake.requests[0]
+        self.assertEqual(request.url.path, "/v3/customers")
+        self.assertEqual(request.headers["access_token"], "chave-teste")
+        self.assertEqual(
+            fake.body(),
+            {
+                "name": "Alex Souza",
+                "cpfCnpj": "52998224725",
+                "email": "alex@mail.com",
+                "externalReference": "pat-1",
+                "notificationDisabled": True,
+            },
+        )
+
+    def test_create_charge_payload_with_split(self):
+        fake = FakeAsaas(
+            httpx.Response(
+                200, json={"id": "pay_1", "status": "PENDING", "invoiceUrl": "https://x/i/1"}
+            )
+        )
+        result = fake.gateway().create_charge(CHARGE)
+        self.assertEqual(result.external_id, "pay_1")
+        self.assertEqual(result.invoice_url, "https://x/i/1")
+        self.assertEqual(fake.requests[0].url.path, "/v3/payments")
+        self.assertEqual(
+            fake.body(),
+            {
+                "customer": "cus_1",
+                "billingType": "PIX",
+                "value": 199.99,
+                "dueDate": "2026-12-20",
+                "description": "Consulta Psicologia",
+                "externalReference": "apt-1",
+                "split": [{"walletId": "wal-1", "percentualValue": 90.0}],
+            },
+        )
+
+    def test_regression_monetary_values_are_sent_as_json_numbers(self):
+        # Bug encontrado na Fase 3: value/percentualValue iam como string ("199.99").
+        fake = FakeAsaas(httpx.Response(200, json={"id": "pay_1"}))
+        fake.gateway().create_charge(CHARGE)
+        body = fake.body()
+        self.assertIsInstance(body["value"], float)
+        self.assertIsInstance(body["split"][0]["percentualValue"], float)
+
+    def test_missing_optional_response_fields(self):
+        fake = FakeAsaas(httpx.Response(200, json={"id": "pay_1"}))
+        result = fake.gateway().create_charge(CHARGE)
+        self.assertEqual((result.status, result.invoice_url), ("PENDING", ""))
+
+    def test_4xx_raises_non_retryable_error_with_codes_only(self):
+        fake = FakeAsaas(
+            httpx.Response(
+                400,
+                json={"errors": [{"code": "invalid_cpfCnpj", "description": "CPF 529.982..."}]},
+            )
+        )
+        with (
+            self.assertLogs("apps.payments.services.asaas_service", "WARNING") as logs,
+            self.assertRaises(PaymentGatewayError) as ctx,
+        ):
+            fake.gateway().create_customer(CUSTOMER)
+        self.assertEqual(ctx.exception.codes, ("invalid_cpfCnpj",))
+        self.assertFalse(ctx.exception.retryable)
+        # O corpo de erro do provedor pode ecoar dado pessoal: nunca vai para o log.
+        dump = str([vars(r) for r in logs.records])
+        self.assertNotIn("529.982", dump)
+        self.assertNotIn("52998224725", dump)
+        self.assertIn("invalid_cpfCnpj", dump)
+
+    def test_5xx_is_retryable(self):
+        fake = FakeAsaas(httpx.Response(503, text="Service Unavailable"))
+        with self.assertLogs("apps", "WARNING"), self.assertRaises(PaymentGatewayError) as ctx:
+            fake.gateway().create_charge(CHARGE)
+        self.assertTrue(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.codes, ())
+
+    def test_timeout_is_retryable(self):
+        fake = FakeAsaas(httpx.ReadTimeout("timeout"))
+        with self.assertLogs("apps", "ERROR"), self.assertRaises(PaymentGatewayError) as ctx:
+            fake.gateway().create_charge(CHARGE)
+        self.assertTrue(ctx.exception.retryable)
+
+    def test_connection_error_is_retryable(self):
+        fake = FakeAsaas(httpx.ConnectError("recusado"))
+        with self.assertLogs("apps", "ERROR"), self.assertRaises(PaymentGatewayError) as ctx:
+            fake.gateway().create_customer(CUSTOMER)
+        self.assertTrue(ctx.exception.retryable)
+
+    def test_api_key_is_mandatory(self):
+        with self.assertRaises(ValueError):
+            AsaasHttpGateway(base_url="https://x", api_key="")
+
+    def test_builds_own_client_with_auth_header(self):
+        gateway = AsaasHttpGateway(base_url="https://api-sandbox.asaas.com/v3", api_key="k")
+        self.assertEqual(gateway._client.headers["access_token"], "k")
+
+
+class GatewayFactoryTests(SimpleTestCase):
+    @override_settings(ASAAS_GATEWAY="mock")
+    def test_mock_by_default(self):
+        self.assertIsInstance(get_gateway(), MockAsaasGateway)
+
+    @override_settings(ASAAS_GATEWAY="http", ASAAS_API_KEY="k", ASAAS_API_URL="https://x/v3")
+    def test_http_when_configured(self):
+        self.assertIsInstance(get_gateway(), AsaasHttpGateway)
+
+
+class MockGatewayTests(SimpleTestCase):
+    def test_records_calls_and_returns_fake_ids(self):
+        gateway = MockAsaasGateway()
+        self.assertTrue(gateway.create_customer(CUSTOMER).startswith("cus_mock_"))
+        result = gateway.create_charge(CHARGE)
+        self.assertTrue(result.external_id.startswith("pay_mock_"))
+        self.assertIn(".invalid/", result.invoice_url)  # domínio reservado: nunca resolve
+        self.assertEqual([name for name, _ in gateway.calls], ["create_customer", "create_charge"])

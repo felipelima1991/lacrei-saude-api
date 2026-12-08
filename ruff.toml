@@ -28,6 +28,7 @@ ignore = [
 
 [lint.per-file-ignores]
 "**/tests/**" = ["S101", "S105", "S106", "PLR2004"]  # asserts e senhas fake em testes
+"apps/core/testing.py" = ["S105", "S106"]            # fábricas de teste
 "config/settings/*.py" = ["F405", "F403"]            # star-import do base nos ambientes
 
 [lint.isort]
