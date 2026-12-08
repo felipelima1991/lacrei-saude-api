@@ -17,6 +17,9 @@ dependencies = [
     "nh3 (>=0.2.21,<1.0)",                       # sanitização HTML (sucessor recomendado do bleach, que está deprecated)
     "python-json-logger (>=3.3,<4.0)",           # logs estruturados em JSON
     "gunicorn (>=23.0,<24.0)",
+    "httpx (>=0.28,<1.0)",
+    "drf-spectacular-sidecar (>=2025.1)",
+    "whitenoise (>=6.9,<7.0)",
 ]
 
 [tool.poetry]

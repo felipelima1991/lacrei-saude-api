@@ -16,7 +16,7 @@ from apps.appointments.serializers import AppointmentListSerializer, Appointment
 )
 @extend_schema(tags=["appointments"])
 class AppointmentViewSet(viewsets.ModelViewSet):
-    queryset = Appointment.objects.select_related("professional")
+    queryset = Appointment.objects.select_related("professional", "patient")
     filterset_class = AppointmentFilter
     ordering_fields = ["date", "created_at"]
 

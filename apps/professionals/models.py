@@ -20,6 +20,8 @@ class Professional(BaseModel):
         unique=True,
         help_text="E-mail ou telefone brasileiro, armazenado normalizado.",
     )
+    # Carteira do profissional no Asaas: destino do split. Vazio = ainda não pode receber.
+    asaas_wallet_id = models.CharField("wallet ID no Asaas", max_length=64, blank=True, default="")
 
     class Meta:
         ordering = ["social_name"]

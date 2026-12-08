@@ -1,0 +1,62 @@
+from django.db import models
+
+from apps.appointments.models import Appointment
+from apps.core.models import BaseModel
+
+
+class Payment(BaseModel):
+    """Cobrança de uma consulta, espelho local da cobrança no Asaas."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Aguardando pagamento"
+        CONFIRMED = "confirmed", "Confirmado"
+        RECEIVED = "received", "Recebido"
+        OVERDUE = "overdue", "Vencido"
+        REFUNDED = "refunded", "Estornado"
+        CANCELLED = "cancelled", "Cancelado"
+
+    class BillingType(models.TextChoices):
+        PIX = "PIX", "Pix"
+        BOLETO = "BOLETO", "Boleto"
+        CREDIT_CARD = "CREDIT_CARD", "Cartão de crédito"
+        UNDEFINED = "UNDEFINED", "Pessoa paga escolhe"
+
+    # OneToOne: no máximo UMA cobrança por consulta (idempotência garantida pelo banco).
+    appointment = models.OneToOneField(
+        Appointment, on_delete=models.PROTECT, related_name="payment"
+    )
+    gateway = models.CharField(max_length=20)  # "asaas" | "mock"
+    external_id = models.CharField(max_length=64, unique=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    billing_type = models.CharField(max_length=20, choices=BillingType.choices)
+    value = models.DecimalField(max_digits=10, decimal_places=2)
+    due_date = models.DateField()
+    invoice_url = models.URLField(blank=True, default="")
+    # Snapshot do split no momento da cobrança: mudar a taxa depois não reescreve o passado.
+    platform_fee_percent = models.DecimalField(max_digits=5, decimal_places=2)
+    professional_split_percent = models.DecimalField(max_digits=5, decimal_places=2)
+    professional_wallet_id = models.CharField(max_length=64)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "pagamento"
+        verbose_name_plural = "pagamentos"
+
+    def __str__(self) -> str:
+        return f"{self.external_id} ({self.status})"
+
+
+class WebhookEvent(BaseModel):
+    """Eventos já processados: o Asaas reenvia em caso de falha, então o handler é idempotente."""
+
+    event_id = models.CharField(max_length=100, unique=True)
+    event_type = models.CharField(max_length=60)
+    external_payment_id = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.event_type} {self.event_id}"

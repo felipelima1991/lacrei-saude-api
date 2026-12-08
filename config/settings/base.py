@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -36,17 +37,22 @@ THIRD_PARTY_APPS = [
     "django_filters",
     "corsheaders",
     "drf_spectacular",
+    "drf_spectacular_sidecar",  # Swagger/Redoc servidos localmente, sem CDN de terceiros
 ]
 LOCAL_APPS = [
     "apps.core",
     "apps.professionals",
+    "apps.patients",
     "apps.appointments",
+    "apps.payments",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "apps.core.middleware.RequestLoggingMiddleware",  # cedo: mede e loga tudo abaixo dele
+    # Serve /static/ (Swagger/Redoc via sidecar e admin) sem depender de nginx/S3.
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "corsheaders.middleware.CorsMiddleware",  # deve vir antes de CommonMiddleware
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -143,9 +149,44 @@ SIMPLE_JWT = {
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "Lacrei Saúde — API de Consultas",
-    "DESCRIPTION": "Gerenciamento de profissionais de saúde e consultas médicas.",
+    "DESCRIPTION": (
+        "API de gerenciamento de profissionais de saúde, pacientes, consultas e cobranças "
+        "com split de pagamento (Asaas).\n\n"
+        "**Autenticação:** `POST /api/v1/auth/token/` com usuário e senha devolve um "
+        "`access` (JWT, 15 min) e um `refresh`. Envie `Authorization: Bearer <access>`. "
+        "Clique em *Authorize* para testar aqui.\n\n"
+        "**Erros:** todas as falhas seguem o schema `Error` "
+        '(`{"error": {status_code, code, message, details}}`).\n\n'
+        "**Privacidade (LGPD):** `social_name` é o identificador das pessoas. O CPF do "
+        "paciente é *write-only* (respostas trazem só `cpf_masked`) e observações clínicas "
+        "(`notes`) aparecem apenas no detalhe da consulta."
+    ),
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
+    "SERVE_AUTHENTICATION": [],
+    "COMPONENT_SPLIT_REQUEST": True,
+    "ENUM_NAME_OVERRIDES": {
+        "AppointmentStatusEnum": "apps.appointments.models.Appointment.Status",
+        "PaymentStatusEnum": "apps.payments.models.Payment.Status",
+        "BillingTypeEnum": "apps.payments.models.Payment.BillingType",
+    },  # schemas distintos p/ request e response (read/write-only)
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "REDOC_DIST": "SIDECAR",
+    "SWAGGER_UI_SETTINGS": {"persistAuthorization": True, "displayRequestDuration": True},
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "apps.core.openapi.add_standard_error_responses",
+    ],
+    "TAGS": [
+        {"name": "auth", "description": "Obtenção e renovação de tokens JWT"},
+        {"name": "professionals", "description": "Profissionais de saúde"},
+        {"name": "patients", "description": "Pacientes (cadastro mínimo)"},
+        {"name": "appointments", "description": "Consultas"},
+        {"name": "payments", "description": "Cobrança com split via Asaas"},
+        {"name": "health", "description": "Healthcheck"},
+    ],
 }
 
 # --------------------------------------------------------------------------
@@ -191,12 +232,22 @@ LOGGING = {
         # django.security loga DisallowedHost, SuspiciousOperation etc.
         "django.security": {"handlers": ["console"], "level": "WARNING", "propagate": False},
         "apps": {"handlers": ["console"], "level": LOG_LEVEL, "propagate": False},
+        # httpx loga a URL completa em INFO: se um dia uma query string carregar dado
+        # pessoal (ex.: ?cpfCnpj=), ele iria para o log. Só warnings/erros.
+        "httpx": {"handlers": ["console"], "level": "WARNING", "propagate": False},
+        "httpcore": {"handlers": ["console"], "level": "WARNING", "propagate": False},
     },
 }
 
 # --------------------------------------------------------------------------
 # Integração Asaas (Fase 3)
 # --------------------------------------------------------------------------
+# mock (padrão: sem rede) | http (chamadas reais ao sandbox/produção)
+ASAAS_GATEWAY = env("ASAAS_GATEWAY", default="mock")
+if ASAAS_GATEWAY not in {"mock", "http"}:
+    raise ImproperlyConfigured("ASAAS_GATEWAY deve ser 'mock' ou 'http'.")
 ASAAS_API_URL = env("ASAAS_API_URL", default="https://api-sandbox.asaas.com/v3")
 ASAAS_API_KEY = env("ASAAS_API_KEY", default="")
-ASAAS_PLATFORM_FEE_PERCENT = env.float("ASAAS_PLATFORM_FEE_PERCENT", default=10.0)
+# String -> Decimal no serviço: nunca float para dinheiro/percentual.
+ASAAS_PLATFORM_FEE_PERCENT = env("ASAAS_PLATFORM_FEE_PERCENT", default="10.00")
+ASAAS_WEBHOOK_TOKEN = env("ASAAS_WEBHOOK_TOKEN", default="")

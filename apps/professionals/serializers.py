@@ -12,6 +12,9 @@ class ProfessionalSerializer(serializers.ModelSerializer):
     profession = SanitizedCharField(max_length=100)
     address = SanitizedCharField(max_length=255)
     contact = serializers.CharField(max_length=254)
+    asaas_wallet_id = serializers.RegexField(
+        r"^[A-Za-z0-9\-]{1,64}$", required=False, allow_blank=True, max_length=64
+    )
 
     class Meta:
         model = Professional
@@ -21,6 +24,7 @@ class ProfessionalSerializer(serializers.ModelSerializer):
             "profession",
             "address",
             "contact",
+            "asaas_wallet_id",
             "created_at",
             "updated_at",
         ]

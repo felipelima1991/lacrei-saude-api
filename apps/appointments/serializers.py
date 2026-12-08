@@ -1,8 +1,12 @@
+from decimal import Decimal
+
 from django.utils import timezone
 from rest_framework import serializers
 
 from apps.appointments.models import Appointment
 from apps.core.fields import SanitizedCharField
+from apps.patients.models import Patient
+from apps.patients.serializers import PatientSummarySerializer
 from apps.professionals.models import Professional
 from apps.professionals.serializers import ProfessionalSummarySerializer
 
@@ -12,6 +16,11 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
     professional = serializers.PrimaryKeyRelatedField(queryset=Professional.objects.all())
     professional_detail = ProfessionalSummarySerializer(source="professional", read_only=True)
+    patient = serializers.PrimaryKeyRelatedField(queryset=Patient.objects.all())
+    patient_detail = PatientSummarySerializer(source="patient", read_only=True)
+    price = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.00"), coerce_to_string=True
+    )
     notes = SanitizedCharField(max_length=2000, required=False, allow_blank=True, multiline=True)
 
     class Meta:
@@ -22,6 +31,9 @@ class AppointmentSerializer(serializers.ModelSerializer):
             "status",
             "professional",
             "professional_detail",
+            "patient",
+            "patient_detail",
+            "price",
             "notes",
             "created_at",
             "updated_at",
@@ -69,6 +81,8 @@ class AppointmentListSerializer(serializers.ModelSerializer):
 
     professional = serializers.PrimaryKeyRelatedField(read_only=True)
     professional_detail = ProfessionalSummarySerializer(source="professional", read_only=True)
+    patient = serializers.PrimaryKeyRelatedField(read_only=True)
+    patient_detail = PatientSummarySerializer(source="patient", read_only=True)
 
     class Meta:
         model = Appointment
@@ -78,6 +92,9 @@ class AppointmentListSerializer(serializers.ModelSerializer):
             "status",
             "professional",
             "professional_detail",
+            "patient",
+            "patient_detail",
+            "price",
             "created_at",
             "updated_at",
         ]

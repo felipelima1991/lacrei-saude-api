@@ -1,7 +1,11 @@
+from decimal import Decimal
+
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 
 from apps.core.models import BaseModel
+from apps.patients.models import Patient
 from apps.professionals.models import Professional
 
 
@@ -20,6 +24,20 @@ class Appointment(BaseModel):
         on_delete=models.PROTECT,
         related_name="appointments",
         verbose_name="profissional",
+    )
+    # PROTECT pelo mesmo motivo: o histórico de atendimento do paciente não some em cascata.
+    patient = models.ForeignKey(
+        Patient,
+        on_delete=models.PROTECT,
+        related_name="appointments",
+        verbose_name="paciente",
+    )
+    # Decimal, nunca float, para dinheiro. 0 = consulta gratuita (não gera cobrança).
+    price = models.DecimalField(
+        "valor (R$)",
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
     )
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.SCHEDULED, db_index=True

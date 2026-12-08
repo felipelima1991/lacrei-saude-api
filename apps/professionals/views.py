@@ -41,7 +41,9 @@ class ProfessionalViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], filter_backends=[])
     def appointments(self, request: Request, pk=None) -> Response:
         professional = self.get_object()  # 404 padronizado se não existir
-        queryset = professional.appointments.select_related("professional").order_by("date")
+        queryset = professional.appointments.select_related("professional", "patient").order_by(
+            "date"
+        )
         queryset = AppointmentFilter(request.query_params, queryset=queryset).qs
         page = self.paginate_queryset(queryset)
         serializer = AppointmentListSerializer(page, many=True)
