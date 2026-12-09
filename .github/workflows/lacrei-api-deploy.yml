@@ -1,0 +1,207 @@
+# Deploy na AWS ECS (Fargate) com rollback automático.
+#
+# Fluxo: promove a imagem imutável (sha) do GHCR para o ECR -> registra nova task
+# definition -> roda migrations em task one-off -> atualiza o serviço -> smoke test.
+# Qualquer falha depois da troca de versão reimplanta a task definition anterior.
+#
+# Camadas de rollback (da mais rápida para a mais manual):
+#   1. ECS deployment circuit breaker (configurado no serviço): se as novas tasks não
+#      ficam saudáveis no ALB (/api/health/), o próprio ECS volta para a versão anterior.
+#   2. Este workflow: se o smoke test pós-deploy falhar, reaplica a task definition
+#      anterior capturada antes do deploy.
+#   3. Manual: rodar este workflow com image_tag de um SHA anterior.
+#
+# Pré-requisitos (configurados por ambiente em Settings > Environments):
+#   vars.AWS_REGION, vars.AWS_ROLE_ARN (OIDC, sem chaves estáticas), vars.ECR_REPOSITORY,
+#   vars.ECS_CLUSTER, vars.ECS_SERVICE, vars.ECS_CONTAINER_NAME, vars.API_BASE_URL,
+#   vars.ECS_SUBNETS, vars.ECS_SECURITY_GROUPS.
+# O ambiente "production" deve exigir aprovação manual (required reviewers).
+name: lacrei-api-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Ambiente de destino
+        type: choice
+        options: [staging, production]
+        default: staging
+      image_tag:
+        description: "Tag da imagem no GHCR (ex.: sha-<commit>). Use um SHA anterior para rollback manual."
+        type: string
+        required: true
+
+concurrency:
+  # Nunca dois deploys simultâneos no mesmo ambiente; o segundo espera.
+  group: lacrei-api-deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC com a AWS
+  packages: read # pull do GHCR
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }} (${{ inputs.image_tag }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.API_BASE_URL }}/api/docs/
+    env:
+      SOURCE_IMAGE: ghcr.io/${{ github.repository_owner }}/lacrei-saude-api:${{ inputs.image_tag }}
+    steps:
+      - name: Valida configuração do ambiente
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          if [ -z "$AWS_ROLE_ARN" ] || [ -z "$ECS_SERVICE" ] || [ -z "$API_BASE_URL" ]; then
+            echo "::error::Ambiente '${{ inputs.environment }}' sem variáveis AWS configuradas. Veja o README (Deploy na AWS)."
+            exit 1
+          fi
+          case "$IMAGE_TAG" in
+            sha-*) ;;
+            *) echo "::error::Use uma tag imutável sha-<commit>, nunca tags móveis."; exit 1 ;;
+          esac
+
+      - name: Credenciais AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login no ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Login no GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promove a imagem do GHCR para o ECR (mesmo digest, sem rebuild)
+        id: image
+        env:
+          TARGET_IMAGE: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ inputs.image_tag }}
+        run: |
+          docker pull "$SOURCE_IMAGE"
+          docker tag "$SOURCE_IMAGE" "$TARGET_IMAGE"
+          docker push "$TARGET_IMAGE"
+          echo "uri=$TARGET_IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Captura a versão atual (ponto de rollback)
+        id: previous
+        run: |
+          PREVIOUS_TD=$(aws ecs describe-services \
+            --cluster "${{ vars.ECS_CLUSTER }}" --services "${{ vars.ECS_SERVICE }}" \
+            --query 'services[0].taskDefinition' --output text)
+          echo "Versão atual: $PREVIOUS_TD"
+          echo "task_definition=$PREVIOUS_TD" >> "$GITHUB_OUTPUT"
+
+      - name: Registra nova task definition com a nova imagem
+        id: taskdef
+        env:
+          PREVIOUS_TD: ${{ steps.previous.outputs.task_definition }}
+          NEW_IMAGE: ${{ steps.image.outputs.uri }}
+          CONTAINER: ${{ vars.ECS_CONTAINER_NAME }}
+        run: |
+          aws ecs describe-task-definition --task-definition "$PREVIOUS_TD" \
+            --query taskDefinition > current.json
+          # Remove campos somente-leitura e troca a imagem do container da API.
+          jq --arg img "$NEW_IMAGE" --arg name "$CONTAINER" '
+            del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                .compatibilities, .registeredAt, .registeredBy)
+            | .containerDefinitions |= map(if .name == $name then .image = $img else . end)
+          ' current.json > new.json
+          NEW_TD=$(aws ecs register-task-definition --cli-input-json file://new.json \
+            --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "Nova versão: $NEW_TD"
+          echo "arn=$NEW_TD" >> "$GITHUB_OUTPUT"
+
+      - name: Migrations em task one-off (antes de trocar a versão)
+        # Migrations são escritas no padrão expand/contract (sempre compatíveis com a
+        # versão anterior do código), então o rollback de código não exige rollback de banco.
+        env:
+          NEW_TD: ${{ steps.taskdef.outputs.arn }}
+          CONTAINER: ${{ vars.ECS_CONTAINER_NAME }}
+        run: |
+          OVERRIDES=$(jq -nc --arg name "$CONTAINER" \
+            '{containerOverrides: [{name: $name, command: ["python", "manage.py", "migrate", "--noinput"]}]}')
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "${{ vars.ECS_CLUSTER }}" --task-definition "$NEW_TD" --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[${{ vars.ECS_SUBNETS }}],securityGroups=[${{ vars.ECS_SECURITY_GROUPS }}],assignPublicIp=DISABLED}" \
+            --overrides "$OVERRIDES" --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster "${{ vars.ECS_CLUSTER }}" --tasks "$TASK_ARN"
+          EXIT_CODE=$(aws ecs describe-tasks --cluster "${{ vars.ECS_CLUSTER }}" --tasks "$TASK_ARN" \
+            --query 'tasks[0].containers[0].exitCode' --output text)
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "::error::Migrations falharam (exit $EXIT_CODE). Deploy abortado; versão atual intacta."
+            exit 1
+          fi
+
+      - name: Atualiza o serviço e aguarda estabilizar
+        id: rollout
+        env:
+          NEW_TD: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          aws ecs update-service --cluster "${{ vars.ECS_CLUSTER }}" \
+            --service "${{ vars.ECS_SERVICE }}" --task-definition "$NEW_TD" \
+            --deployment-configuration "deploymentCircuitBreaker={enable=true,rollback=true},minimumHealthyPercent=100,maximumPercent=200" \
+            > /dev/null
+          aws ecs wait services-stable --cluster "${{ vars.ECS_CLUSTER }}" --services "${{ vars.ECS_SERVICE }}"
+          RUNNING_TD=$(aws ecs describe-services --cluster "${{ vars.ECS_CLUSTER }}" \
+            --services "${{ vars.ECS_SERVICE }}" --query 'services[0].taskDefinition' --output text)
+          if [ "$RUNNING_TD" != "$NEW_TD" ]; then
+            echo "::error::O circuit breaker do ECS reverteu o deploy (tasks não ficaram saudáveis)."
+            exit 1
+          fi
+
+      - name: Smoke test pós-deploy
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+        run: |
+          for attempt in $(seq 1 10); do
+            if curl -fsS --max-time 5 "$API_BASE_URL/api/health/" | grep -q '"healthy"'; then
+              echo "Saudável na tentativa $attempt"
+              STATUS=$(curl -s -o /dev/null -w '%{http_code}' "$API_BASE_URL/api/v1/professionals/")
+              [ "$STATUS" = "401" ] || { echo "::error::Rota protegida respondeu $STATUS"; exit 1; }
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::Healthcheck falhou após o deploy."
+          exit 1
+
+      - name: Rollback para a versão anterior
+        if: failure() && steps.rollout.outcome != 'skipped'
+        env:
+          PREVIOUS_TD: ${{ steps.previous.outputs.task_definition }}
+        run: |
+          echo "::warning::Revertendo para $PREVIOUS_TD"
+          aws ecs update-service --cluster "${{ vars.ECS_CLUSTER }}" \
+            --service "${{ vars.ECS_SERVICE }}" --task-definition "$PREVIOUS_TD" > /dev/null
+          aws ecs wait services-stable --cluster "${{ vars.ECS_CLUSTER }}" --services "${{ vars.ECS_SERVICE }}"
+          curl -fsS --max-time 5 "${{ vars.API_BASE_URL }}/api/health/"
+          echo "::notice::Rollback concluído; versão anterior em execução."
+
+      - name: Resumo
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          PREVIOUS_TD: ${{ steps.previous.outputs.task_definition }}
+          NEW_TD: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          {
+            echo "### Deploy ${{ inputs.environment }}: $JOB_STATUS"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Imagem | \`${{ inputs.image_tag }}\` |"
+            echo "| Versão anterior | \`${PREVIOUS_TD:-n/d}\` |"
+            echo "| Versão nova | \`${NEW_TD:-n/d}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

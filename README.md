@@ -1,6 +1,6 @@
 # Lacrei Saúde: API de Consultas Médicas
 
-[![CI](https://github.com/felipelima1991/felipe-data-portfolio/actions/workflows/lacrei-api-ci.yml/badge.svg)](https://github.com/felipelima1991/felipe-data-portfolio/actions/workflows/lacrei-api-ci.yml)
+[![CI](https://github.com/felipelima1991/lacrei-saude-api/actions/workflows/lacrei-api-ci.yml/badge.svg)](https://github.com/felipelima1991/lacrei-saude-api/actions/workflows/lacrei-api-ci.yml)
 ![Python](https://img.shields.io/badge/python-3.13-blue)
 ![Django](https://img.shields.io/badge/django-5.2%20LTS-0c4b33)
 ![Cobertura](https://img.shields.io/badge/cobertura-99%25-brightgreen)
@@ -66,7 +66,7 @@ Cada app Django é um contexto de domínio. As dependências apontam num só sen
 `payments` → `appointments` → `professionals` / `patients` → `core`.
 
 ```
-02-lacrei-saude-api/
+lacrei-saude-api/
 ├── apps/
 │   ├── core/            # modelo base (UUID), sanitização, erros, logs, healthcheck, OpenAPI
 │   ├── professionals/   # profissionais de saúde
@@ -244,7 +244,7 @@ Fluxos, diagramas de sequência e decisões: [`docs/asaas-split.md`](docs/asaas-
 
 ## CI/CD, deploy na AWS e rollback
 
-### Integração contínua ([`lacrei-api-ci.yml`](../.github/workflows/lacrei-api-ci.yml))
+### Integração contínua ([`lacrei-api-ci.yml`](.github/workflows/lacrei-api-ci.yml))
 
 Em todo push e pull request:
 
@@ -258,7 +258,7 @@ Em todo push e pull request:
 
 O Dependabot abre PRs semanais para dependências Python, imagem base e actions.
 
-### Deploy ([`lacrei-api-deploy.yml`](../.github/workflows/lacrei-api-deploy.yml))
+### Deploy ([`lacrei-api-deploy.yml`](.github/workflows/lacrei-api-deploy.yml))
 
 Disparado manualmente, escolhendo o ambiente (`staging` ou `production`) e a tag
 `sha-<commit>`. Produção exige aprovação manual (GitHub Environments). A autenticação na

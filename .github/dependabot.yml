@@ -1,0 +1,18 @@
+# Atualizações semanais de dependências (patches de segurança chegam como PR).
+version: 2
+updates:
+  - package-ecosystem: pip # entende pyproject.toml + poetry.lock
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      django-stack:
+        patterns: ["django*", "djangorestframework*", "drf-*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

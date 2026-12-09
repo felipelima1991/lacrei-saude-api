@@ -1,0 +1,179 @@
+# CI da API Lacrei Saúde: lint -> testes (PostgreSQL real) -> build e smoke da imagem.
+# Em push na main, publica a imagem no GHCR com tag imutável (sha), insumo do deploy.
+name: lacrei-api-ci
+
+on:
+  push:
+    # Todos os branches; a publicação da imagem continua só na main.
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: lacrei-api-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_DIR: "."
+  PYTHON_VERSION: "3.13"
+  POETRY_VERSION: "2.4.3"
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/lacrei-saude-api
+
+jobs:
+  lint:
+    name: Lint (Ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: ${{ env.PROJECT_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Ruff (versão travada no poetry.lock)
+        run: |
+          RUFF_VERSION=$(grep -A1 '^name = "ruff"' poetry.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          pip install "ruff==${RUFF_VERSION}"
+          ruff check --output-format=github .
+          ruff format --check .
+
+  test:
+    name: Testes + cobertura
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ env.PROJECT_DIR }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: lacrei
+          POSTGRES_USER: lacrei
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lacrei -d lacrei"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DJANGO_SETTINGS_MODULE: config.settings.test
+      DJANGO_SECRET_KEY: ci-secret-key-not-used-anywhere-else-0123456789abcdefghijklmnop
+      DATABASE_URL: postgres://lacrei:ci-only-password@localhost:5432/lacrei
+      DJANGO_ALLOWED_HOSTS: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Instala Poetry
+        run: pipx install "poetry==${POETRY_VERSION}"
+      - name: Cache do virtualenv
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PROJECT_DIR }}/.venv
+          key: venv-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles(format('{0}/poetry.lock', env.PROJECT_DIR)) }}
+      - name: Instala dependências
+        run: |
+          poetry config virtualenvs.in-project true
+          poetry install --no-root --no-interaction
+      - name: Migrations em dia com os models
+        run: poetry run python manage.py makemigrations --check --dry-run
+      - name: Configuração de produção sem warnings (check --deploy)
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.prod
+          DJANGO_ALLOWED_HOSTS: api.example.com
+        run: poetry run python manage.py check --deploy --fail-level WARNING
+      - name: Schema OpenAPI válido e sem warnings
+        run: poetry run python manage.py spectacular --validate --fail-on-warn --file openapi.yml
+      - name: Testes com cobertura (mínimo de 85%)
+        run: |
+          poetry run coverage run manage.py test --noinput
+          poetry run coverage report
+          poetry run coverage xml
+      - name: Publica relatório de cobertura e schema
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-and-schema
+          path: |
+            ${{ env.PROJECT_DIR }}/coverage.xml
+            ${{ env.PROJECT_DIR }}/openapi.yml
+          if-no-files-found: ignore
+
+  docker:
+    name: Build e smoke test da imagem
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [lint, test]
+    permissions:
+      contents: read
+      packages: write # publicar no GHCR (apenas em push na main)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build da imagem de runtime
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.PROJECT_DIR }}
+          target: runtime
+          load: true
+          tags: lacrei-api:ci
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test (PostgreSQL + imagem final como em produção)
+        run: |
+          set -euo pipefail
+          docker network create smoke
+          docker run -d --name db --network smoke \
+            -e POSTGRES_DB=lacrei -e POSTGRES_USER=lacrei -e POSTGRES_PASSWORD=smoke \
+            postgres:16-alpine
+          for _ in $(seq 1 30); do docker exec db pg_isready -U lacrei -q && break; sleep 1; done
+          docker run -d --name api --network smoke -p 8000:8000 \
+            -e DJANGO_SECRET_KEY="$(openssl rand -base64 48)" \
+            -e DATABASE_URL=postgres://lacrei:smoke@db:5432/lacrei \
+            -e DJANGO_ALLOWED_HOSTS=localhost \
+            -e DJANGO_SECURE_SSL_REDIRECT=False \
+            -e RUN_MIGRATIONS=True \
+            lacrei-api:ci
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8000/api/health/ && break
+            sleep 2
+          done
+          echo
+          curl -fsS http://localhost:8000/api/health/ | grep -q '"healthy"'
+          # Rodando como usuário sem privilégios
+          test "$(docker exec api id -un)" = "app"
+          # Rotas protegidas exigem JWT
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/v1/professionals/)" = "401"
+          # Swagger e seus assets estáticos servidos pela própria imagem
+          asset=$(curl -fsS http://localhost:8000/api/docs/ | grep -oE '/static/[^"]+\.js' | head -1)
+          curl -fsS -o /dev/null "http://localhost:8000${asset}"
+      - name: Logs do container em caso de falha
+        if: failure()
+        run: docker logs api || true
+      - name: Login no GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publica imagem imutável (sha-<commit>)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.PROJECT_DIR }}
+          target: runtime
+          push: true
+          # Tag pelo SHA: o deploy sempre aponta para um build exato, o que torna o
+          # rollback trivial (reimplantar o SHA anterior). Nunca implantar :latest.
+          tags: |
+            ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:main
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
