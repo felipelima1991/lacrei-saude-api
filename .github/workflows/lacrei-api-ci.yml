@@ -31,7 +31,7 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Ruff (versão travada no poetry.lock)
@@ -66,7 +66,7 @@ jobs:
       DJANGO_ALLOWED_HOSTS: localhost
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Instala Poetry
