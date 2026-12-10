@@ -11,6 +11,15 @@ if not FIELD_ENCRYPTION_KEYS or set(FIELD_ENCRYPTION_KEYS) & DEV_ONLY_ENCRYPTION
 if len(BLIND_INDEX_KEY) < 32 or BLIND_INDEX_KEY in DEV_ONLY_BLIND_INDEX_KEYS:  # noqa: PLR2004
     raise ImproperlyConfigured("BLIND_INDEX_KEY ausente, curta ou de dev/teste.")
 
+# Asaas real: chave do ambiente certo e webhook com token forte (a doc exige 32 a 255).
+if ASAAS_GATEWAY == "http":
+    _sandbox_url = "sandbox" in ASAAS_API_URL
+    _sandbox_key = ASAAS_API_KEY.startswith("$aact_hmlg_")
+    if not ASAAS_API_KEY or _sandbox_url != _sandbox_key:
+        raise ImproperlyConfigured("ASAAS_API_KEY ausente ou de outro ambiente que ASAAS_API_URL.")
+    if len(ASAAS_WEBHOOK_TOKEN) < 32:  # noqa: PLR2004
+        raise ImproperlyConfigured("ASAAS_WEBHOOK_TOKEN deve ter ao menos 32 caracteres.")
+
 DEBUG = False
 
 # Atrás de ALB/CloudFront: confia no header de protocolo do proxy.

@@ -98,7 +98,10 @@ class ProductionKeyGuardTests(SimpleTestCase):
             DATABASE_URL="sqlite:////tmp/prod-guard.db",
             **overrides,
         )
-        code = "import django; django.setup(); print('ok')"
+        code = (
+            "import os, django; django.setup(); from django.conf import settings; "
+            "print('ok', getattr(settings, os.environ.get('PRINT_SETTING', 'DEBUG')))"
+        )
         return subprocess.run(  # noqa: S603 — comando fixo, sem entrada externa
             [sys.executable, "-c", code],
             cwd=BASE_DIR,
@@ -134,3 +137,50 @@ class ProductionKeyGuardTests(SimpleTestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ok", result.stdout)
+
+
+class ProductionAsaasGuardTests(ProductionKeyGuardTests.__bases__[0]):
+    """Com ASAAS_GATEWAY=http, produção exige chave do ambiente certo e webhook forte."""
+
+    load_prod_settings = ProductionKeyGuardTests.load_prod_settings
+    keys = {"FIELD_ENCRYPTION_KEYS": Fernet.generate_key().decode(), "BLIND_INDEX_KEY": "k" * 64}
+
+    def run_with(self, **asaas):
+        return self.load_prod_settings(ASAAS_GATEWAY="http", **self.keys, **asaas)
+
+    def test_refuses_production_key_against_sandbox_url(self):
+        result = self.run_with(
+            ASAAS_API_URL="https://api-sandbox.asaas.com/v3",
+            ASAAS_API_KEY="$aact_prod_x",
+            ASAAS_WEBHOOK_TOKEN="w" * 32,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ASAAS_API_KEY", result.stderr)
+
+    def test_refuses_short_webhook_token(self):
+        result = self.run_with(
+            ASAAS_API_URL="https://api-sandbox.asaas.com/v3",
+            ASAAS_API_KEY="$aact_hmlg_x",
+            ASAAS_WEBHOOK_TOKEN="curto",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ASAAS_WEBHOOK_TOKEN", result.stderr)
+
+    def test_accepts_consistent_sandbox_configuration(self):
+        result = self.run_with(
+            ASAAS_API_URL="https://api-sandbox.asaas.com/v3",
+            ASAAS_API_KEY="$aact_hmlg_x",
+            ASAAS_WEBHOOK_TOKEN="w" * 32,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_dollar_prefixed_key_is_read_verbatim(self):
+        """Regressão: o django-environ interpretava "$aact_..." como referência a outra
+        variável e a chave virava string vazia."""
+        result = self.load_prod_settings(
+            **self.keys,
+            ASAAS_API_KEY="$aact_hmlg_abc",
+            PRINT_SETTING="ASAAS_API_KEY",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("$aact_hmlg_abc", result.stdout)

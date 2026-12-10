@@ -4,28 +4,11 @@ Este documento descreve como uma consulta vira uma cobrança e como o valor é d
 entre a **plataforma** (Lacrei Saúde) e o **profissional de saúde**.
 
 > **Status da integração:** o gateway padrão é o `MockAsaasGateway` (`ASAAS_GATEWAY=mock`),
-> que simula o Asaas sem rede. O `AsaasHttpGateway` implementa as chamadas reais, mas os
-> contratos da API v3 foram escritos sem acesso à documentação oficial durante o
-> desenvolvimento. **Valide contra o sandbox antes de ativar `ASAAS_GATEWAY=http`.**
-> Os pontos a conferir estão marcados com `[Provável]` no código.
-
-## Checklist de validação (antes de `ASAAS_GATEWAY=http`)
-
-O código não foi exercitado contra o Asaas real. Confira estes pontos na documentação
-oficial (docs.asaas.com). Todos ficam em `apps/payments/services/asaas_service.py`,
-exceto o item 5, que fica em `apps/payments/authentication.py`.
-
-| # | O que conferir | Valor assumido no código |
-|---|----------------|--------------------------|
-| 1 | URL base do sandbox e de produção | `https://api-sandbox.asaas.com/v3` / `https://api.asaas.com/v3` |
-| 2 | Header de autenticação da API | `access_token: <chave>` |
-| 3 | Campos de `POST /customers` | `name`, `cpfCnpj`, `email`, `externalReference`, `notificationDisabled` |
-| 4 | Campos de `POST /payments` e do split | `customer`, `billingType`, `value`, `dueDate`, `description`, `externalReference`, `split[].walletId`, `split[].percentualValue` (números, não strings) |
-| 5 | Header do token do webhook | `asaas-access-token` |
-| 6 | Nomes dos eventos e campo `id` do evento | `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED`, `PAYMENT_OVERDUE`, `PAYMENT_REFUNDED`, `PAYMENT_DELETED` |
-
-Depois, no sandbox: cadastrar um profissional com o `walletId` de uma subconta,
-cobrar uma consulta e confirmar o pagamento pelo painel para disparar o webhook.
+> que simula o Asaas sem rede. Os contratos do `AsaasHttpGateway` foram conferidos na
+> documentação oficial, e a autenticação e o formato de erro foram observados no sandbox.
+> A validação completa com uma chave real é feita pelo
+> `scripts/validate_asaas_sandbox.py`. Veja o que está conferido e o que falta em
+> [`asaas-sandbox.md`](asaas-sandbox.md).
 
 ## Modelo de divisão
 

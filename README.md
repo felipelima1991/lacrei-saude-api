@@ -41,7 +41,7 @@ O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
 - **Autorização por objeto (BOLA/IDOR):** admin, profissional e paciente só leem e alteram
   o que lhes pertence, com 52 testes de acesso indevido (GET, PUT, PATCH e DELETE em
   registros de terceiros).
-- **296 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
+- **309 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
   desenvolvimento virou um teste de regressão, e a suíte foi validada por mutação
   (12 de 12 bugs reintroduzidos foram detectados; na autorização, 8 de 8).
 - **Pipeline com rollback em três camadas** e imagens imutáveis por SHA.
@@ -295,12 +295,12 @@ cobrança no Asaas pelo `externalReference` antes de criar outra. O comando
 Fluxos, diagramas de sequência e decisões: [`docs/asaas-split.md`](docs/asaas-split.md).
 
 > **Transparência sobre o estado da integração.** O gateway padrão é um **mock**
-> (`ASAAS_GATEWAY=mock`), então a API funciona por completo sem conta no Asaas. O
-> gateway HTTP real está implementado e testado contra um servidor simulado, mas
-> **não foi exercitado contra o sandbox do Asaas**: a documentação oficial não estava
-> acessível no ambiente de desenvolvimento. Os nomes de campos assumidos estão listados
-> num [checklist de validação](docs/asaas-split.md#checklist-de-validação-antes-de-asaas_gatewayhttp)
-> e concentrados em um único arquivo.
+> (`ASAAS_GATEWAY=mock`), então a API funciona por completo sem conta no Asaas. Os
+> contratos do gateway HTTP foram conferidos na documentação oficial, e a autenticação e o
+> formato de erro foram observados no sandbox. O fluxo completo com uma chave real (cliente,
+> cobrança com split, reconciliação e webhook) é validado por
+> [`scripts/validate_asaas_sandbox.py`](scripts/validate_asaas_sandbox.py), que gera um JSON
+> de evidência. Veja [`docs/asaas-sandbox.md`](docs/asaas-sandbox.md).
 
 ## CI/CD, deploy na AWS e rollback
 
@@ -413,8 +413,9 @@ configuração sensível vinda de variáveis de ambiente (`django-environ`).
 
 - **Autocadastro:** hoje só o admin cria cadastros e vincula contas. Um fluxo de cadastro
   de paciente com verificação de e-mail é o próximo passo de produto.
-- **Integração Asaas real:** validar o [checklist](docs/asaas-split.md#checklist-de-validação-antes-de-asaas_gatewayhttp)
-  contra o sandbox, e buscar o cliente por `externalReference` antes de criar.
+- **Integração Asaas real:** rodar a [validação no sandbox](docs/asaas-sandbox.md) com
+  uma chave real e versionar a evidência, e buscar o cliente por `externalReference` antes
+  de criar.
 - **Cobrança assíncrona:** hoje a cobrança é síncrona (devolve a fatura na hora), com lease
   e reconciliação. Em escala, um worker (SQS/Celery) reaproveitaria o mesmo serviço.
 - **Chaves do CPF na aplicação:** quem compromete o container tem as chaves. O próximo

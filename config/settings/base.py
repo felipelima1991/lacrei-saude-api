@@ -4,6 +4,7 @@ Toda configuração sensível ou dependente de ambiente vem de variáveis de amb
 (12-factor). Os módulos dev/test/prod apenas sobrescrevem o necessário.
 """
 
+import os
 from datetime import timedelta
 from pathlib import Path
 
@@ -253,10 +254,17 @@ ASAAS_GATEWAY = env("ASAAS_GATEWAY", default="mock")
 if ASAAS_GATEWAY not in {"mock", "http"}:
     raise ImproperlyConfigured("ASAAS_GATEWAY deve ser 'mock' ou 'http'.")
 ASAAS_API_URL = env("ASAAS_API_URL", default="https://api-sandbox.asaas.com/v3")
-ASAAS_API_KEY = env("ASAAS_API_KEY", default="")
+# Lidos direto do ambiente, sem o django-environ: ele trata todo valor que começa com "$"
+# como referência a outra variável, e as chaves do Asaas começam com "$aact_" — a chave
+# viraria silenciosamente uma string vazia.
+ASAAS_API_KEY = os.environ.get("ASAAS_API_KEY", "")
 # String -> Decimal no serviço: nunca float para dinheiro/percentual.
 ASAAS_PLATFORM_FEE_PERCENT = env("ASAAS_PLATFORM_FEE_PERCENT", default="10.00")
-ASAAS_WEBHOOK_TOKEN = env("ASAAS_WEBHOOK_TOKEN", default="")
+ASAAS_WEBHOOK_TOKEN = os.environ.get("ASAAS_WEBHOOK_TOKEN", "")
+ASAAS_TIMEOUT_SECONDS = env.float("ASAAS_TIMEOUT_SECONDS", default=10.0)
+ASAAS_CONNECT_TIMEOUT_SECONDS = env.float("ASAAS_CONNECT_TIMEOUT_SECONDS", default=5.0)
+# Repetições só onde é seguro (GETs, e POSTs que nem conectaram). Veja asaas_service.py.
+ASAAS_MAX_RETRIES = env.int("ASAAS_MAX_RETRIES", default=2)
 # Prazo em que uma tentativa de cobrança é "dona" da cobrança pendente. Precisa ser maior
 # que a duração máxima das chamadas ao provedor (timeouts x tentativas), senão uma segunda
 # requisição poderia iniciar uma tentativa paralela.

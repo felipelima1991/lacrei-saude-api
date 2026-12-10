@@ -50,7 +50,10 @@ class FakeAsaas:
             transport=httpx.MockTransport(self),
             headers={"access_token": "chave-teste"},
         )
-        return AsaasHttpGateway(base_url="ignorado", api_key="chave-teste", client=client)
+        self.sleeps: list[float] = []
+        return AsaasHttpGateway(
+            base_url="ignorado", api_key="chave-teste", client=client, sleep=self.sleeps.append
+        )
 
     def body(self, index: int = 0) -> dict:
         return json.loads(self.requests[index].content)
@@ -213,3 +216,97 @@ class FindChargeTests(SimpleTestCase):
         self.assertIsNone(gateway.find_charge("apt-1"))
         created = gateway.create_charge(CHARGE)
         self.assertEqual(gateway.find_charge("apt-1"), created)
+
+
+class SequencedAsaas(FakeAsaas):
+    """Devolve uma resposta diferente a cada chamada (a última se repete)."""
+
+    def __init__(self, *responses):
+        super().__init__(responses[0])
+        self.responses = list(responses)
+
+    def __call__(self, request):
+        self.requests.append(request)
+        response = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+OK_CHARGE = httpx.Response(200, json={"id": "pay_1", "status": "PENDING", "invoiceUrl": "u"})
+
+
+class RetryPolicyTests(SimpleTestCase):
+    """Sem chave de idempotência no Asaas: só repete o que não pode duplicar."""
+
+    def test_get_retries_timeouts_and_5xx_with_backoff(self):
+        fake = SequencedAsaas(
+            httpx.ReadTimeout("lento"),
+            httpx.Response(503, json={}),
+            httpx.Response(200, json={"data": []}),
+        )
+        self.assertIsNone(fake.gateway().find_charge("apt-1"))
+        self.assertEqual(len(fake.requests), 3)
+        self.assertEqual(len(fake.sleeps), 2)
+        self.assertLess(fake.sleeps[0], fake.sleeps[1])  # backoff exponencial
+
+    def test_get_gives_up_after_max_retries(self):
+        fake = SequencedAsaas(httpx.Response(502, json={}))
+        with self.assertRaises(PaymentGatewayError) as ctx:
+            fake.gateway().find_charge("apt-1")
+        self.assertTrue(ctx.exception.retryable)
+        self.assertEqual(len(fake.requests), 3)  # 1 + 2 repetições
+
+    def test_post_is_not_repeated_after_read_timeout(self):
+        fake = SequencedAsaas(httpx.ReadTimeout("lento"), OK_CHARGE)
+        with self.assertRaises(PaymentGatewayError):
+            fake.gateway().create_charge(CHARGE)
+        self.assertEqual(len(fake.requests), 1)  # pode ter criado: não repete às cegas
+
+    def test_post_is_not_repeated_after_5xx(self):
+        fake = SequencedAsaas(httpx.Response(500, json={}), OK_CHARGE)
+        with self.assertRaises(PaymentGatewayError):
+            fake.gateway().create_charge(CHARGE)
+        self.assertEqual(len(fake.requests), 1)
+
+    def test_post_is_repeated_when_connection_never_opened(self):
+        fake = SequencedAsaas(httpx.ConnectError("recusada"), OK_CHARGE)
+        result = fake.gateway().create_charge(CHARGE)
+        self.assertEqual(result.external_id, "pay_1")
+        self.assertEqual(len(fake.requests), 2)
+
+    def test_rate_limit_is_not_retried_immediately(self):
+        fake = SequencedAsaas(httpx.Response(429, json={}), httpx.Response(200, json={"data": []}))
+        with self.assertRaises(PaymentGatewayError) as ctx:
+            fake.gateway().find_charge("apt-1")
+        self.assertIn("rate_limited", ctx.exception.codes)
+        self.assertTrue(ctx.exception.retryable)
+        self.assertEqual(len(fake.requests), 1)
+
+    def test_invalid_api_key_is_flagged_and_not_retried(self):
+        fake = SequencedAsaas(httpx.Response(401, json={}))
+        with self.assertRaises(PaymentGatewayError) as ctx:
+            fake.gateway().find_charge("apt-1")
+        self.assertIn("invalid_api_key", ctx.exception.codes)
+        self.assertEqual(ctx.exception.status_code, 401)
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(len(fake.requests), 1)
+
+    def test_get_charge(self):
+        fake = FakeAsaas(httpx.Response(200, json={"id": "pay_9", "status": "RECEIVED"}))
+        result = fake.gateway().get_charge("pay_9")
+        self.assertEqual((result.external_id, result.status), ("pay_9", "RECEIVED"))
+        self.assertEqual(fake.requests[0].url.path, "/v3/payments/pay_9")
+
+    @override_settings(
+        ASAAS_GATEWAY="http",
+        ASAAS_API_KEY="k",
+        ASAAS_TIMEOUT_SECONDS=7.0,
+        ASAAS_CONNECT_TIMEOUT_SECONDS=2.0,
+        ASAAS_MAX_RETRIES=4,
+    )
+    def test_timeouts_and_retries_come_from_settings(self):
+        gateway = get_gateway()
+        self.assertEqual(gateway._client.timeout.read, 7.0)
+        self.assertEqual(gateway._client.timeout.connect, 2.0)
+        self.assertEqual(gateway._max_retries, 4)
