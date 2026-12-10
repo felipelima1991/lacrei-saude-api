@@ -86,7 +86,11 @@ jobs:
         env:
           DJANGO_SETTINGS_MODULE: config.settings.prod
           DJANGO_ALLOWED_HOSTS: api.example.com
-        run: poetry run python manage.py check --deploy --fail-level WARNING
+        # Chaves descartáveis: a configuração de produção recusa subir sem chaves próprias.
+        run: |
+          export FIELD_ENCRYPTION_KEYS="$(openssl rand -base64 32 | tr '+/' '-_')"
+          export BLIND_INDEX_KEY="$(openssl rand -hex 32)"
+          poetry run python manage.py check --deploy --fail-level WARNING
       - name: Schema OpenAPI válido e sem warnings
         run: poetry run python manage.py spectacular --validate --fail-on-warn --file openapi.yml
       - name: Testes com cobertura (mínimo de 85%)
