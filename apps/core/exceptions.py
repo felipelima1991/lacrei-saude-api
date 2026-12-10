@@ -12,7 +12,7 @@
 
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, connections, transaction
 from django.db.models import ProtectedError
 from django.http import Http404
 from rest_framework import exceptions, status
@@ -73,3 +73,33 @@ def api_exception_handler(exc: Exception, context: dict) -> Response | None:
 
     response.data = error_payload(response.status_code, str(code), message, details)
     return response
+
+
+class ManagesOwnTransactionsMixin:
+    """Para views que controlam as próprias transações (ex.: chamam serviços externos).
+
+    - Fica fora do ATOMIC_REQUESTS: a requisição não roda dentro de uma transação, então
+      nada fica aberto durante chamadas HTTP.
+    - O handler de erros do DRF marca para rollback a transação externa, se houver
+      (`set_rollback`). Esta view não abriu essa transação e já fez commit das suas
+      próprias, então não decide o destino dela. Na produção não há transação externa;
+      em testes (`TestCase`) há a do próprio teste, que não pode ficar envenenada.
+    """
+
+    @classmethod
+    def as_view(cls, **initkwargs):
+        return transaction.non_atomic_requests(super().as_view(**initkwargs))
+
+    def get_exception_handler(self):
+        handler = super().get_exception_handler()
+
+        def preserve_outer_transaction(exc, context):
+            states = {conn.alias: conn.needs_rollback for conn in connections.all()}
+            try:
+                return handler(exc, context)
+            finally:
+                for conn in connections.all():
+                    if conn.in_atomic_block:
+                        conn.needs_rollback = states.get(conn.alias, False)
+
+        return preserve_outer_transaction

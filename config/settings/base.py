@@ -257,6 +257,10 @@ ASAAS_API_KEY = env("ASAAS_API_KEY", default="")
 # String -> Decimal no serviço: nunca float para dinheiro/percentual.
 ASAAS_PLATFORM_FEE_PERCENT = env("ASAAS_PLATFORM_FEE_PERCENT", default="10.00")
 ASAAS_WEBHOOK_TOKEN = env("ASAAS_WEBHOOK_TOKEN", default="")
+# Prazo em que uma tentativa de cobrança é "dona" da cobrança pendente. Precisa ser maior
+# que a duração máxima das chamadas ao provedor (timeouts x tentativas), senão uma segunda
+# requisição poderia iniciar uma tentativa paralela.
+PAYMENT_GATEWAY_LEASE_SECONDS = env.int("PAYMENT_GATEWAY_LEASE_SECONDS", default=90)
 
 # --------------------------------------------------------------------------
 # Proteção de dados pessoais em repouso (CPF) — veja docs/data-protection.md

@@ -30,7 +30,10 @@ class ConcurrentChargeTests(TransactionTestCase):
             results = run_concurrently(6, charge)
 
         statuses = Counter(status for status, _ in results)
-        self.assertEqual(statuses, Counter({201: 1, 200: 5}))
+        # Uma registra (201); as demais encontram a cobrança pronta (200) ou ainda sendo
+        # registrada pela primeira (202), conforme o momento em que chegam.
+        self.assertEqual(statuses[201], 1)
+        self.assertEqual(statuses[200] + statuses[202], 5)
         self.assertEqual(len({payment_id for _, payment_id in results}), 1)
         self.assertEqual(Payment.objects.count(), 1)
         # O que importa de verdade: o provedor recebeu UMA cobrança, não seis.

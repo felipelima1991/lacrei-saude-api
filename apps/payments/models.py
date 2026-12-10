@@ -19,15 +19,27 @@ class PaymentQuerySet(models.QuerySet):
 
 
 class Payment(BaseModel):
-    """Cobrança de uma consulta, espelho local da cobrança no Asaas."""
+    """Cobrança de uma consulta, espelho local da cobrança no Asaas.
+
+    Máquina de estados (a chamada HTTP ao provedor acontece FORA de transação):
+
+        PENDING_GATEWAY ──(provedor criou)──> AWAITING_PAYMENT ──(webhook)──> CONFIRMED,
+              │   ▲                                                         RECEIVED, ...
+              │   └─(timeout/5xx: segue pendente; a próxima tentativa ou o
+              │      `reconcile_payments` procura a cobrança por externalReference)
+              └──(provedor recusou, ou a reconciliação não a encontrou)──> FAILED
+                                                    FAILED ──(nova tentativa)──> PENDING_GATEWAY
+    """
 
     class Status(models.TextChoices):
-        PENDING = "pending", "Aguardando pagamento"
+        PENDING_GATEWAY = "pending_gateway", "Registrando no provedor"
+        AWAITING_PAYMENT = "awaiting_payment", "Aguardando pagamento"
         CONFIRMED = "confirmed", "Confirmado"
         RECEIVED = "received", "Recebido"
         OVERDUE = "overdue", "Vencido"
         REFUNDED = "refunded", "Estornado"
         CANCELLED = "cancelled", "Cancelado"
+        FAILED = "failed", "Falhou no provedor"
 
     class BillingType(models.TextChoices):
         PIX = "PIX", "Pix"
@@ -40,9 +52,10 @@ class Payment(BaseModel):
         Appointment, on_delete=models.PROTECT, related_name="payment"
     )
     gateway = models.CharField(max_length=20)  # "asaas" | "mock"
-    external_id = models.CharField(max_length=64, unique=True)
+    # Nulo enquanto o provedor não confirmou a criação (PENDING_GATEWAY / FAILED).
+    external_id = models.CharField(max_length=64, unique=True, null=True, blank=True)
     status = models.CharField(
-        max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True
+        max_length=20, choices=Status.choices, default=Status.PENDING_GATEWAY, db_index=True
     )
     billing_type = models.CharField(max_length=20, choices=BillingType.choices)
     value = models.DecimalField(max_digits=10, decimal_places=2)
@@ -52,6 +65,12 @@ class Payment(BaseModel):
     platform_fee_percent = models.DecimalField(max_digits=5, decimal_places=2)
     professional_split_percent = models.DecimalField(max_digits=5, decimal_places=2)
     professional_wallet_id = models.CharField(max_length=64)
+    # Controle da chamada ao provedor (sem lock de banco durante o HTTP):
+    # - attempts: cada tentativa ganha um número; só ela pode gravar o próprio resultado.
+    # - lease_until: enquanto no futuro, outra requisição não inicia uma tentativa paralela.
+    gateway_attempts = models.PositiveSmallIntegerField(default=0)
+    gateway_lease_until = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=200, blank=True, default="")
 
     objects = PaymentQuerySet.as_manager()
 

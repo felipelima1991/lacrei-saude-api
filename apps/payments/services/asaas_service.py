@@ -77,6 +77,11 @@ class PaymentGateway(Protocol):
 
     def create_charge(self, charge: ChargeRequest) -> ChargeResult: ...
 
+    def find_charge(self, external_reference: str) -> ChargeResult | None:
+        """Cobrança ativa com este externalReference, ou None. Usada para reconciliar
+        depois de um timeout (a cobrança pode ter sido criada sem a resposta chegar)."""
+        ...
+
 
 # --------------------------------------------------------------------------
 # Mock — padrão para desenvolvimento, testes e demonstração
@@ -88,6 +93,7 @@ class MockAsaasGateway:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, object]] = []
+        self.charges: dict[str, ChargeResult] = {}  # por externalReference
 
     def create_customer(self, customer: CustomerData) -> str:
         self.calls.append(("create_customer", customer))
@@ -96,11 +102,17 @@ class MockAsaasGateway:
     def create_charge(self, charge: ChargeRequest) -> ChargeResult:
         self.calls.append(("create_charge", charge))
         external_id = f"pay_mock_{uuid.uuid4().hex[:12]}"
-        return ChargeResult(
+        result = ChargeResult(
             external_id=external_id,
             status="PENDING",
             invoice_url=f"https://mock.asaas.invalid/i/{external_id}",
         )
+        self.charges[charge.external_reference] = result
+        return result
+
+    def find_charge(self, external_reference: str) -> ChargeResult | None:
+        self.calls.append(("find_charge", external_reference))
+        return self.charges.get(external_reference)
 
 
 # --------------------------------------------------------------------------
@@ -159,9 +171,27 @@ class AsaasHttpGateway:
             invoice_url=body.get("invoiceUrl", ""),
         )
 
+    def find_charge(self, external_reference: str) -> ChargeResult | None:
+        # O externalReference é o UUID da consulta: não é dado pessoal, pode ir na URL.
+        body = self._request(
+            "GET", "/payments", params={"externalReference": external_reference, "limit": 10}
+        )
+        active = [item for item in body.get("data", []) if not item.get("deleted")]
+        if not active:
+            return None
+        item = active[0]
+        return ChargeResult(
+            external_id=item["id"],
+            status=item.get("status", "PENDING"),
+            invoice_url=item.get("invoiceUrl", ""),
+        )
+
     def _post(self, path: str, payload: dict) -> dict:
+        return self._request("POST", path, json=payload)
+
+    def _request(self, method: str, path: str, **kwargs) -> dict:
         try:
-            response = self._client.post(path, json=payload)
+            response = self._client.request(method, path, **kwargs)
         except httpx.TimeoutException as exc:
             # Timeout é ambíguo: a cobrança PODE ter sido criada. O externalReference
             # (id da consulta) permite reconciliar antes de tentar de novo.

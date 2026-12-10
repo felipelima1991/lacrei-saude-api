@@ -36,7 +36,7 @@ class ChargeEndpointTests(AuthenticatedAPITestCase):
         response = self.client.post(charge_url(self.appointment), {}, format="json")
         self.assertEqual(response.status_code, 201, response.content)
         body = response.json()
-        self.assertEqual(body["status"], "pending")
+        self.assertEqual(body["status"], "awaiting_payment")
         self.assertEqual(body["billing_type"], "PIX")
         self.assertEqual(body["value"], "199.99")
         self.assertEqual(body["due_date"], timezone.localdate().isoformat())
@@ -140,15 +140,21 @@ class ChargeRejectionTests(AuthenticatedAPITestCase):
         response = self.client.post(charge_url(make_appointment()), {}, format="json")
         self.assert_error(response, 401)
 
-    def test_gateway_failure_returns_502_and_persists_nothing(self):
+    def test_gateway_failure_returns_502_and_keeps_payment_pending(self):
+        """Timeout/5xx é ambíguo: a cobrança fica pendente (não some num rollback), com o
+        lease liberado para que repetir a requisição seja possível na hora."""
         appointment = make_appointment()
         with mock.patch("apps.payments.views.get_gateway", return_value=FailingGateway()):
             response = self.client.post(charge_url(appointment), {}, format="json")
         self.assert_error(response, 502, "payment_gateway_error")
-        self.assertEqual(Payment.objects.count(), 0)
-        # A transação inteira é desfeita, inclusive o customer id salvo no paciente.
+        payment = Payment.objects.get(appointment=appointment)
+        self.assertEqual(payment.status, Payment.Status.PENDING_GATEWAY)
+        self.assertIsNone(payment.external_id)
+        self.assertIsNone(payment.gateway_lease_until)
+        self.assertEqual(payment.last_error, "gateway_unavailable")
+        # O cliente criado no provedor fica gravado: a próxima tentativa não cria outro.
         appointment.patient.refresh_from_db()
-        self.assertEqual(appointment.patient.asaas_customer_id, "")
+        self.assertTrue(appointment.patient.asaas_customer_id.startswith("cus_mock_"))
 
     def test_appointment_with_payment_cannot_be_deleted(self):
         appointment = make_appointment()

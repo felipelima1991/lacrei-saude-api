@@ -36,11 +36,12 @@ O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
   ([detalhes](docs/data-protection.md)).
 - **Erros 100% em JSON** num formato único, inclusive 404 e 500 fora do DRF.
 - **Sem agendamento duplo nem cobrança dupla sob concorrência**, garantido no banco e
-  testado com threads reais.
+  testado com threads reais. Nenhuma transação fica aberta durante a chamada ao Asaas, e
+  depois de um timeout a cobrança é recuperada sem ser duplicada.
 - **Autorização por objeto (BOLA/IDOR):** admin, profissional e paciente só leem e alteram
   o que lhes pertence, com 52 testes de acesso indevido (GET, PUT, PATCH e DELETE em
   registros de terceiros).
-- **273 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
+- **296 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
   desenvolvimento virou um teste de regressão, e a suíte foi validada por mutação
   (12 de 12 bugs reintroduzidos foram detectados; na autorização, 8 de 8).
 - **Pipeline com rollback em três camadas** e imagens imutáveis por SHA.
@@ -222,7 +223,8 @@ não SQLite, porque depende de recursos do banco (constraint parcial e `SELECT .
 | LGPD | CPF ausente de respostas, listagens, schema e logs; observações fora das listagens |
 | CPF em repouso | Nenhum CPF em texto no banco (SQL direto), adulteração e chave desconhecida recusadas, rotação de chaves, guarda de produção contra chave ausente ou de dev, busca por CPF (admin, 405 com query string, limite de taxa), migrations expand/backfill/contract ida e volta com dados |
 | Concorrência | 8 agendamentos simultâneos geram 1 consulta; 6 cobranças simultâneas geram 1 chamada ao provedor (`TransactionTestCase` + threads) |
-| Pagamentos | Split com centavos exatos, idempotência, rollback em falha do provedor, webhook (token, duplicatas, eventos fora de ordem) |
+| Pagamentos | Split com centavos exatos, idempotência, webhook (token, duplicatas, eventos fora de ordem, evento antes da resposta do provedor) |
+| Máquina de estados da cobrança | Nenhuma transação nem lock durante o HTTP (verificado com `NOWAIT` de outra conexão), resposta perdida recuperada sem cobrança dupla, recusa → `failed` → nova tentativa, lease, tentativa atrasada sem efeito, `reconcile_payments`, migration de status ida e volta |
 | Gateway Asaas | Payload, headers, erros 4xx/5xx, timeout e ausência de dados pessoais no log, com `httpx.MockTransport` |
 | Documentação | Schema OpenAPI válido, formato de erro em todas as operações |
 
@@ -283,6 +285,12 @@ outro. Removendo cada proteção, uma de cada vez, a suíte falha (8 de 8).
 paciente) e uma cobrança com split: o percentual do profissional vai para a carteira dele
 (`asaas_wallet_id`) e o restante fica com a plataforma. A chamada é idempotente: repeti-la
 devolve a mesma cobrança. O status é atualizado pelo webhook.
+
+Nenhuma transação de banco fica aberta durante a chamada ao Asaas. A cobrança passa por
+`pending_gateway` → `awaiting_payment` (ou `failed`), com transações curtas antes e depois
+do HTTP. Depois de um timeout, repetir a requisição é seguro: a nova tentativa procura a
+cobrança no Asaas pelo `externalReference` antes de criar outra. O comando
+`reconcile_payments` resolve as cobranças que ficaram pendentes.
 
 Fluxos, diagramas de sequência e decisões: [`docs/asaas-split.md`](docs/asaas-split.md).
 
@@ -406,10 +414,9 @@ configuração sensível vinda de variáveis de ambiente (`django-environ`).
 - **Autocadastro:** hoje só o admin cria cadastros e vincula contas. Um fluxo de cadastro
   de paciente com verificação de e-mail é o próximo passo de produto.
 - **Integração Asaas real:** validar o [checklist](docs/asaas-split.md#checklist-de-validação-antes-de-asaas_gatewayhttp)
-  contra o sandbox; implementar reconciliação após timeout (busca por
-  `externalReference`) e busca de cliente por CPF antes de criar.
-- **Chamada ao provedor dentro da transação:** a consulta fica travada durante a chamada
-  ao Asaas (até 10 s). Em escala, usar o padrão *outbox* com fila (SQS/Celery) e retry.
+  contra o sandbox, e buscar o cliente por `externalReference` antes de criar.
+- **Cobrança assíncrona:** hoje a cobrança é síncrona (devolve a fatura na hora), com lease
+  e reconciliação. Em escala, um worker (SQS/Celery) reaproveitaria o mesmo serviço.
 - **Chaves do CPF na aplicação:** quem compromete o container tem as chaves. O próximo
   nível é cifrar com uma data key do KMS (envelope encryption), auditando cada uso no
   CloudTrail.

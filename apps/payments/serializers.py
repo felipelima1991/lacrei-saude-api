@@ -38,6 +38,7 @@ class PaymentSerializer(serializers.ModelSerializer):
             "value",
             "due_date",
             "invoice_url",
+            "last_error",
             "split",
             "created_at",
             "updated_at",

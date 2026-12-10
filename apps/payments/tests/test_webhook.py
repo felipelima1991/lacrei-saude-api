@@ -13,10 +13,11 @@ TOKEN = "whk-token-de-teste-123"
 @override_settings(ASAAS_WEBHOOK_TOKEN=TOKEN)
 class AsaasWebhookTests(APITestCase):
     def setUp(self):
-        payment, _ = PaymentService(MockAsaasGateway()).charge_appointment(
-            make_appointment().pk, billing_type="PIX"
+        self.payment = (
+            PaymentService(MockAsaasGateway())
+            .charge_appointment(make_appointment().pk, billing_type="PIX")
+            .payment
         )
-        self.payment = payment
 
     def send(
         self,
@@ -40,7 +41,7 @@ class AsaasWebhookTests(APITestCase):
         response = self.send("PAYMENT_RECEIVED", token=None)
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["error"]["code"], "authentication_failed")
-        self.assertEqual(self.status(), "pending")
+        self.assertEqual(self.status(), "awaiting_payment")
 
     def test_regression_wrong_token_returns_401_not_403(self):
         # Bug encontrado na Fase 3: respondia 403 com code "authentication_failed".
@@ -52,7 +53,7 @@ class AsaasWebhookTests(APITestCase):
     def test_fails_closed_when_token_is_not_configured(self):
         response = self.send("PAYMENT_RECEIVED", token="")
         self.assertEqual(response.status_code, 401)
-        self.assertEqual(self.status(), "pending")
+        self.assertEqual(self.status(), "awaiting_payment")
 
     def test_does_not_require_jwt(self):
         self.assertEqual(self.send("PAYMENT_RECEIVED").status_code, 200)

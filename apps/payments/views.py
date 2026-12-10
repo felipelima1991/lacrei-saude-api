@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.appointments.models import Appointment
+from apps.core.exceptions import ManagesOwnTransactionsMixin
 from apps.payments.authentication import WEBHOOK_TOKEN_HEADER, AsaasWebhookAuthentication
 from apps.payments.models import Payment
 from apps.payments.serializers import ChargeRequestSerializer, PaymentSerializer
@@ -28,7 +29,9 @@ class UnprocessableError(exceptions.APIException):
 
 class BadGatewayError(exceptions.APIException):
     status_code = status.HTTP_502_BAD_GATEWAY
-    default_detail = "Falha ao comunicar com o provedor de pagamentos."
+    default_detail = (
+        "Falha ao comunicar com o provedor de pagamentos. Repetir a requisição é seguro."
+    )
     default_code = "payment_gateway_error"
 
 
@@ -39,17 +42,27 @@ class BadGatewayError(exceptions.APIException):
         "Cria o cliente no Asaas (na primeira cobrança do paciente) e a cobrança com split: "
         "o percentual do profissional vai para a carteira dele e o restante fica com a "
         "plataforma. **Idempotente**: se a consulta já tem cobrança, devolve a existente "
-        "com status 200 em vez de cobrar de novo."
+        "com status 200 em vez de cobrar de novo.\n\n"
+        "Nenhuma transação de banco fica aberta durante a chamada ao provedor. Em caso de "
+        "falha temporária (502), a cobrança fica em `pending_gateway` e repetir a "
+        "requisição é seguro: a nova tentativa procura a cobrança no provedor antes de "
+        "criar outra."
     ),
     request=ChargeRequestSerializer,
     responses={
         201: PaymentSerializer,
         200: OpenApiResponse(PaymentSerializer, description="Cobrança já existente"),
+        202: OpenApiResponse(
+            PaymentSerializer, description="Outra requisição está registrando esta cobrança"
+        ),
         422: OpenApiResponse(description="Consulta não pode ser cobrada"),
-        502: OpenApiResponse(description="Falha no provedor de pagamentos"),
+        502: OpenApiResponse(description="Falha no provedor de pagamentos (repetir é seguro)"),
     },
 )
-class ChargeAppointmentView(APIView):
+class ChargeAppointmentView(ManagesOwnTransactionsMixin, APIView):
+    # Sem o mixin, o ATOMIC_REQUESTS envolveria a requisição inteira numa transação e a
+    # chamada HTTP ao provedor ficaria dentro dela (os atomic() do serviço virariam só
+    # savepoints). Aqui o serviço controla as transações, todas curtas e fora do HTTP.
     def post(self, request: Request, pk) -> Response:
         # Escopo antes de qualquer validação: consulta de terceiro responde 404, como uma
         # inexistente, e não chega a tocar o provedor de pagamentos.
@@ -60,7 +73,7 @@ class ChargeAppointmentView(APIView):
 
         service = PaymentService(get_gateway())
         try:
-            payment, created = service.charge_appointment(
+            outcome = service.charge_appointment(
                 pk,
                 billing_type=params.validated_data["billing_type"],
                 due_date=params.validated_data.get("due_date"),
@@ -72,10 +85,13 @@ class ChargeAppointmentView(APIView):
         except PaymentGatewayError as exc:
             raise BadGatewayError() from exc
 
-        return Response(
-            PaymentSerializer(payment).data,
-            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
-        )
+        if outcome.in_progress:
+            code = status.HTTP_202_ACCEPTED
+        elif outcome.created:
+            code = status.HTTP_201_CREATED
+        else:
+            code = status.HTTP_200_OK
+        return Response(PaymentSerializer(outcome.payment).data, status=code)
 
 
 @extend_schema(tags=["payments"])

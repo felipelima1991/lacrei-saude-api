@@ -176,3 +176,40 @@ class MockGatewayTests(SimpleTestCase):
         self.assertTrue(result.external_id.startswith("pay_mock_"))
         self.assertIn(".invalid/", result.invoice_url)  # domínio reservado: nunca resolve
         self.assertEqual([name for name, _ in gateway.calls], ["create_customer", "create_charge"])
+
+
+class FindChargeTests(SimpleTestCase):
+    def test_finds_active_charge_by_external_reference(self):
+        fake = FakeAsaas(
+            httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "pay_old", "deleted": True, "status": "PENDING"},
+                        {"id": "pay_1", "status": "PENDING", "invoiceUrl": "https://i/1"},
+                    ]
+                },
+            )
+        )
+        result = fake.gateway().find_charge("apt-1")
+        self.assertEqual((result.external_id, result.invoice_url), ("pay_1", "https://i/1"))
+        request = fake.requests[0]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(request.url.path, "/v3/payments")
+        self.assertEqual(request.url.params["externalReference"], "apt-1")
+
+    def test_returns_none_when_not_found(self):
+        fake = FakeAsaas(httpx.Response(200, json={"data": []}))
+        self.assertIsNone(fake.gateway().find_charge("apt-1"))
+
+    def test_timeout_is_retryable_error(self):
+        fake = FakeAsaas(httpx.ReadTimeout("lento"))
+        with self.assertRaises(PaymentGatewayError) as ctx:
+            fake.gateway().find_charge("apt-1")
+        self.assertTrue(ctx.exception.retryable)
+
+    def test_mock_finds_what_it_created(self):
+        gateway = MockAsaasGateway()
+        self.assertIsNone(gateway.find_charge("apt-1"))
+        created = gateway.create_charge(CHARGE)
+        self.assertEqual(gateway.find_charge("apt-1"), created)
