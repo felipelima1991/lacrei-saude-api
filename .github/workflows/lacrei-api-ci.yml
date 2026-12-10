@@ -135,6 +135,8 @@ jobs:
           for _ in $(seq 1 30); do docker exec db pg_isready -U lacrei -q && break; sleep 1; done
           docker run -d --name api --network smoke -p 8000:8000 \
             -e DJANGO_SECRET_KEY="$(openssl rand -base64 48)" \
+            -e FIELD_ENCRYPTION_KEYS="$(openssl rand -base64 32 | tr '+/' '-_')" \
+            -e BLIND_INDEX_KEY="$(openssl rand -hex 32)" \
             -e DATABASE_URL=postgres://lacrei:smoke@db:5432/lacrei \
             -e DJANGO_ALLOWED_HOSTS=localhost \
             -e DJANGO_SECURE_SSL_REDIRECT=False \
@@ -148,6 +150,13 @@ jobs:
           curl -fsS http://localhost:8000/api/health/ | grep -q '"healthy"'
           # Rodando como usuário sem privilégios
           test "$(docker exec api id -un)" = "app"
+          # Sem chaves de criptografia a imagem tem que se recusar a subir.
+          # (`if`, não `!`: um comando negado com `!` não dispara o `set -e`.)
+          if docker run --rm --entrypoint python \
+              -e DJANGO_SECRET_KEY=x -e DATABASE_URL=sqlite:////tmp/x.db \
+              lacrei-api:ci -c "import django; django.setup()"; then
+            echo "A imagem subiu sem FIELD_ENCRYPTION_KEYS/BLIND_INDEX_KEY"; exit 1
+          fi
           # Rotas protegidas exigem JWT
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/v1/professionals/)" = "401"
           # Swagger e seus assets estáticos servidos pela própria imagem

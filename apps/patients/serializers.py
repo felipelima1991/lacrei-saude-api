@@ -77,11 +77,13 @@ class PatientSerializer(ProfileAwareRepresentationMixin, serializers.ModelSerial
             # Mudar o CPF dessincronizaria o cliente já criado no Asaas.
             raise serializers.ValidationError("O CPF não pode ser alterado após o cadastro.")
 
-        unique = UniqueValidator(
-            queryset=Patient.objects.all(), message="Já existe um paciente com este CPF."
-        )
-        unique.instance = self.instance
-        unique(cpf, self.fields["cpf"])
+        # Unicidade pelo blind index (o CPF não existe em texto puro no banco). A constraint
+        # UNIQUE em `cpf_hash` cobre a corrida entre duas requisições simultâneas (409).
+        duplicates = Patient.objects.with_cpf(cpf)
+        if self.instance is not None:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError("Já existe um paciente com este CPF.")
         return cpf
 
     def validate(self, attrs):
@@ -106,3 +108,16 @@ class PatientSummarySerializer(serializers.ModelSerializer):
         model = Patient
         fields = ["id", "social_name"]
         read_only_fields = fields
+
+
+class CpfSearchSerializer(serializers.Serializer):
+    """Corpo da busca por CPF. Vai no corpo (POST), nunca na URL: query string acaba em
+    logs de ALB, CDN e proxies."""
+
+    cpf = serializers.CharField(max_length=14, write_only=True)
+
+    def validate_cpf(self, value: str) -> str:
+        try:
+            return normalize_cpf(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from exc

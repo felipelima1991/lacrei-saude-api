@@ -20,7 +20,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.appointments.models import Appointment
-from apps.patients.models import Patient
+from apps.patients.models import Patient, cpf_index
 from apps.professionals.models import Professional
 
 DEMO_USERNAME = "demo"
@@ -73,9 +73,11 @@ class Command(BaseCommand):
             )[0]
             for data, username in zip(PROFESSIONALS, PROFESSIONAL_USERNAMES, strict=True)
         ]
+        # O CPF só é buscável pelo blind index; update_or_create(cpf=...) não existe mais.
         patients = [
             Patient.objects.update_or_create(
-                cpf=data["cpf"], defaults={**data, "user": self._user(username, password)}
+                cpf_hash=cpf_index(data["cpf"]),
+                defaults={**data, "user": self._user(username, password)},
             )[0]
             for data, username in zip(PATIENTS, PATIENT_USERNAMES, strict=True)
         ]

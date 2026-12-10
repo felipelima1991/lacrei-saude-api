@@ -17,7 +17,16 @@ LOGGING = copy.deepcopy(LOGGING)
 
 # Throttling desligado para não gerar flakiness nos testes.
 REST_FRAMEWORK["DEFAULT_THROTTLE_CLASSES"] = []
-REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {"anon": None, "user": None, "auth": None}
+REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {
+    "anon": None,
+    "user": None,
+    "auth": None,
+    "cpf_search": None,
+}
+
+# Chaves fixas de teste (públicas; produção recusa subir com elas).
+FIELD_ENCRYPTION_KEYS = ["dGVzdC1vbmx5LWZlcm5ldC1rZXktbm90LXNlY3JldCE="]
+BLIND_INDEX_KEY = "test-only-blind-index-key-not-secret-0123456789"
 
 LOGGING["root"]["level"] = "CRITICAL"
 for _logger in LOGGING["loggers"].values():

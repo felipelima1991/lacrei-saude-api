@@ -30,15 +30,17 @@ O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
 ## Destaques
 
 - **Nome social como identificador principal** de profissionais e pacientes.
-- **CPF write-only:** a API recebe o CPF, mas nunca o devolve inteiro. Ele não aparece
-  em respostas, listagens, logs, admin nem no schema OpenAPI.
+- **CPF cifrado no banco e write-only na API:** criptografia Fernet por campo, mais um
+  blind index HMAC com `UNIQUE` para unicidade e busca exata. Não existe coluna com o CPF
+  em texto. A API recebe o CPF, mas nunca o devolve inteiro
+  ([detalhes](docs/data-protection.md)).
 - **Erros 100% em JSON** num formato único, inclusive 404 e 500 fora do DRF.
 - **Sem agendamento duplo nem cobrança dupla sob concorrência**, garantido no banco e
   testado com threads reais.
 - **Autorização por objeto (BOLA/IDOR):** admin, profissional e paciente só leem e alteram
   o que lhes pertence, com 52 testes de acesso indevido (GET, PUT, PATCH e DELETE em
   registros de terceiros).
-- **241 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
+- **273 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
   desenvolvimento virou um teste de regressão, e a suíte foi validada por mutação
   (12 de 12 bugs reintroduzidos foram detectados; na autorização, 8 de 8).
 - **Pipeline com rollback em três camadas** e imagens imutáveis por SHA.
@@ -50,7 +52,8 @@ O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
 | `social_name` é o identificador das pessoas; não existe campo "nome civil" | É o nome pelo qual a pessoa escolhe ser chamada. Dado que não é coletado não pode vazar (LGPD, art. 6º, III: minimização). |
 | `notes` (observações clínicas) só aparece no detalhe da consulta | É dado pessoal sensível de saúde (LGPD, art. 5º, II). Listagens não precisam dele. |
 | CPF do paciente é write-only e imutável | Só o gateway de pagamento precisa dele. Mudá-lo dessincronizaria o cliente no Asaas. |
-| Sem filtro `?cpf=` | Query strings acabam em logs de ALB e CDN, fora do controle da aplicação. |
+| CPF cifrado por campo + blind index | Um dump do banco não expõe CPFs, e a unicidade continua garantida pelo banco ([docs/data-protection.md](docs/data-protection.md)). |
+| Sem filtro `?cpf=`; busca só por `POST` e só para admin | Query strings acabam em logs de ALB e CDN, fora do controle da aplicação. |
 | Consulta tem `status` (`scheduled`, `completed`, `cancelled`) | Cancelar libera o horário; só consultas agendadas podem ser cobradas. |
 | `price` em Decimal; 0 = consulta gratuita | Dinheiro nunca em float. Consultas gratuitas existem e não geram cobrança. |
 
@@ -106,6 +109,7 @@ autenticação e o webhook (que usa o próprio token). A documentação interati
 | `GET` | `/api/v1/professionals/{id}/appointments/` | **Consultas de um profissional** |
 | `GET` `POST` | `/api/v1/patients/` | Lista (sem CPF) e cadastra |
 | `GET` `PUT` `PATCH` `DELETE` | `/api/v1/patients/{id}/` | Detalha (CPF mascarado), atualiza e remove |
+| `POST` | `/api/v1/patients/search-by-cpf/` | Busca exata por CPF no corpo (admin, limite de 10/min) |
 | `GET` `POST` | `/api/v1/appointments/` | Lista (filtros `professional_id`, `patient_id`, `status`, `date_after`, `date_before`) e agenda |
 | `GET` `PUT` `PATCH` `DELETE` | `/api/v1/appointments/{id}/` | Detalha, atualiza e remove |
 | `POST` | `/api/v1/appointments/{id}/charge/` | Gera a cobrança com split (idempotente) |
@@ -189,6 +193,8 @@ poetry run python manage.py runserver
 | `ASAAS_GATEWAY` | `mock` (padrão, sem rede) ou `http` |
 | `ASAAS_PLATFORM_FEE_PERCENT` | Percentual retido pela plataforma (padrão 10) |
 | `ASAAS_WEBHOOK_TOKEN` | Token do webhook. Vazio = webhook recusa tudo. |
+| `FIELD_ENCRYPTION_KEYS` | Chaves Fernet do CPF (a primeira cifra; todas decifram). Obrigatória em produção. |
+| `BLIND_INDEX_KEY` | Chave do HMAC do blind index (32+ caracteres). Obrigatória em produção. |
 
 A lista completa e comentada está em [`.env.example`](.env.example).
 
@@ -214,6 +220,7 @@ não SQLite, porque depende de recursos do banco (constraint parcial e `SELECT .
 | Controle de acesso (BOLA/IDOR) | Cada perfil tentando GET, PUT, PATCH e DELETE em pacientes, profissionais, consultas e cobranças de terceiros (404/403), regras por campo, ausência de enumeração |
 | XSS e SQL injection | Payloads com tags, handlers, entidades codificadas e duplamente codificadas; SQLi em filtros e no corpo |
 | LGPD | CPF ausente de respostas, listagens, schema e logs; observações fora das listagens |
+| CPF em repouso | Nenhum CPF em texto no banco (SQL direto), adulteração e chave desconhecida recusadas, rotação de chaves, guarda de produção contra chave ausente ou de dev, busca por CPF (admin, 405 com query string, limite de taxa), migrations expand/backfill/contract ida e volta com dados |
 | Concorrência | 8 agendamentos simultâneos geram 1 consulta; 6 cobranças simultâneas geram 1 chamada ao provedor (`TransactionTestCase` + threads) |
 | Pagamentos | Split com centavos exatos, idempotência, rollback em falha do provedor, webhook (token, duplicatas, eventos fora de ordem) |
 | Gateway Asaas | Payload, headers, erros 4xx/5xx, timeout e ausência de dados pessoais no log, com `httpx.MockTransport` |
@@ -227,7 +234,7 @@ vez, para confirmar que algum teste falha. Os 12 foram detectados.
 | Risco (OWASP Top 10 2021) | Mitigação |
 |---|---|
 | A01 Controle de acesso | JWT obrigatório por padrão. Autorização por objeto em todos os recursos (veja a seção seguinte). UUID como chave primária impede enumeração por sequência. |
-| A02 Falhas criptográficas | HSTS, redirecionamento para HTTPS e cookies `Secure` em produção. Segredos só por variável de ambiente. Hash de senha padrão do Django (PBKDF2). |
+| A02 Falhas criptográficas | HSTS, redirecionamento para HTTPS e cookies `Secure` em produção. CPF cifrado por campo (Fernet) com blind index HMAC; produção não sobe sem chaves próprias. Segredos só por variável de ambiente. Hash de senha padrão do Django (PBKDF2). |
 | A03 Injeção | Somente ORM, sem SQL cru. Texto livre sanitizado com `nh3` (veja ADR-02). Apenas JSON é aceito (formulários dão 415). |
 | A04 Design inseguro | Constraint parcial no banco contra agendamento duplo; lock e `OneToOne` contra cobrança dupla; webhook fecha quando o token não está configurado. |
 | A05 Configuração | `check --deploy` sem warnings no CI; CORS com origens explícitas; Browsable API só em dev; container não-root; docs sem CDN de terceiros. |
@@ -403,7 +410,8 @@ configuração sensível vinda de variáveis de ambiente (`django-environ`).
   `externalReference`) e busca de cliente por CPF antes de criar.
 - **Chamada ao provedor dentro da transação:** a consulta fica travada durante a chamada
   ao Asaas (até 10 s). Em escala, usar o padrão *outbox* com fila (SQS/Celery) e retry.
-- **CPF em texto no banco:** protegido pela criptografia em repouso do RDS (KMS). Um
-  próximo nível seria criptografia por campo com um índice de hash para a unicidade.
+- **Chaves do CPF na aplicação:** quem compromete o container tem as chaves. O próximo
+  nível é cifrar com uma data key do KMS (envelope encryption), auditando cada uso no
+  CloudTrail.
 - **Auditoria:** trilha de quem alterou o quê (por exemplo, `django-simple-history`).
 - **Observabilidade:** métricas e tracing (OpenTelemetry) além dos logs estruturados.

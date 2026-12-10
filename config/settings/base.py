@@ -134,7 +134,13 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ],
-    "DEFAULT_THROTTLE_RATES": {"anon": "30/minute", "user": "300/minute", "auth": "5/minute"},
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "30/minute",
+        "user": "300/minute",
+        "auth": "5/minute",
+        # Busca exata por CPF (admin): baixa por desenho, dificulta varredura de CPFs.
+        "cpf_search": "10/minute",
+    },
     "EXCEPTION_HANDLER": "apps.core.exceptions.api_exception_handler",
     "NON_FIELD_ERRORS_KEY": "non_field_errors",
 }
@@ -251,3 +257,21 @@ ASAAS_API_KEY = env("ASAAS_API_KEY", default="")
 # String -> Decimal no serviço: nunca float para dinheiro/percentual.
 ASAAS_PLATFORM_FEE_PERCENT = env("ASAAS_PLATFORM_FEE_PERCENT", default="10.00")
 ASAAS_WEBHOOK_TOKEN = env("ASAAS_WEBHOOK_TOKEN", default="")
+
+# --------------------------------------------------------------------------
+# Proteção de dados pessoais em repouso (CPF) — veja docs/data-protection.md
+# --------------------------------------------------------------------------
+# Chaves Fernet separadas por vírgula: a PRIMEIRA cifra, todas decifram (rotação).
+FIELD_ENCRYPTION_KEYS = env.list("FIELD_ENCRYPTION_KEYS", default=[])
+# Chave do HMAC do blind index (unicidade e busca exata sem guardar o CPF puro).
+BLIND_INDEX_KEY = env("BLIND_INDEX_KEY", default="")
+# Chaves que só existem para dev/teste: produção se recusa a subir com elas.
+DEV_ONLY_ENCRYPTION_KEYS = {
+    "ZGV2LW9ubHktZmVybmV0LWtleS1ub3Qtc2VjcmV0ISE=",
+    "dGVzdC1vbmx5LWZlcm5ldC1rZXktbm90LXNlY3JldCE=",
+    "dGVzdC1vbmx5LW9sZC1rZXktZm9yLXJvdGF0aW9uISE=",
+}
+DEV_ONLY_BLIND_INDEX_KEYS = {
+    "dev-only-blind-index-key-not-secret-0123456789",
+    "test-only-blind-index-key-not-secret-0123456789",
+}

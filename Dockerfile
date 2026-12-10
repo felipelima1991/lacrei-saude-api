@@ -56,11 +56,14 @@ RUN groupadd --system app && useradd --system --gid app --no-create-home app
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=app:app . .
 
-# collectstatic em build time: valores dummy apenas para o Django inicializar.
+# collectstatic em build time: valores dummy apenas para o Django inicializar. As chaves de
+# criptografia são geradas na hora e descartadas: nenhuma fica na imagem.
 RUN chmod +x docker/entrypoint.sh \
  && DJANGO_SETTINGS_MODULE=config.settings.prod \
     DJANGO_SECRET_KEY=build-only-not-a-secret \
     DATABASE_URL=sqlite:////tmp/build.db \
+    FIELD_ENCRYPTION_KEYS="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" \
+    BLIND_INDEX_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" \
     python manage.py collectstatic --noinput \
  && chown -R app:app /app/staticfiles
 

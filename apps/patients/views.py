@@ -1,11 +1,25 @@
 import django_filters
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import viewsets
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 
 from apps.core.permissions import AdminCreatesAndDeletes
 from apps.patients.models import Patient
-from apps.patients.serializers import PatientListSerializer, PatientSerializer
+from apps.patients.serializers import (
+    CpfSearchSerializer,
+    PatientListSerializer,
+    PatientSerializer,
+)
+
+
+class CpfSearchThrottle(UserRateThrottle):
+    """Limite próprio da busca por CPF (por usuário), separado do limite geral."""
+
+    scope = "cpf_search"
 
 
 class PatientFilter(django_filters.FilterSet):
@@ -44,3 +58,29 @@ class PatientViewSet(viewsets.ModelViewSet):
 
     def get_serializer_class(self):
         return PatientListSerializer if self.action == "list" else PatientSerializer
+
+    @extend_schema(
+        summary="Busca um paciente pelo CPF (admin)",
+        description="Busca exata pelo blind index (HMAC) do CPF, enviado no corpo para não "
+        "aparecer em logs de URL. Responde o cadastro com o CPF mascarado, ou 404. Limitada "
+        "por taxa (`cpf_search`) para dificultar a enumeração de CPFs.",
+        request=CpfSearchSerializer,
+        responses={
+            200: PatientSerializer,
+            404: OpenApiResponse(description="Nenhum paciente com este CPF."),
+        },
+    )
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="search-by-cpf",
+        permission_classes=[IsAuthenticated, IsAdminUser],
+        throttle_classes=[CpfSearchThrottle],
+    )
+    def search_by_cpf(self, request):
+        query = CpfSearchSerializer(data=request.data)
+        query.is_valid(raise_exception=True)
+        patient = Patient.objects.with_cpf(query.validated_data["cpf"]).first()
+        if patient is None:
+            raise NotFound("Nenhum paciente com este CPF.")
+        return Response(PatientSerializer(patient, context=self.get_serializer_context()).data)

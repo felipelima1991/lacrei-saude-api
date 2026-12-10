@@ -20,6 +20,7 @@ dependencies = [
     "httpx (>=0.28,<1.0)",
     "drf-spectacular-sidecar (>=2025.1)",
     "whitenoise (>=6.9,<7.0)",
+    "cryptography (>=46,<47)",
 ]
 
 [tool.poetry]
