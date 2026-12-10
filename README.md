@@ -331,36 +331,39 @@ flowchart LR
     C -->|aprovação| D[Produção]
 ```
 
-Etapas: promove a imagem do GHCR para o ECR (mesmo digest, sem rebuild), registra uma
-nova task definition, roda as migrations numa task one-off, atualiza o serviço ECS e faz
-um smoke test.
+Etapas: promove a imagem do GHCR para o ECR (mesmo digest, sem rebuild), detecta
+migrations de *contract*, renderiza a task definition versionada
+([`infra/ecs/task-definition.json`](infra/ecs/task-definition.json), do mesmo commit da
+imagem), roda as migrations numa task one-off, atualiza o serviço ECS e faz um smoke test.
+O smoke test confere saúde, a **versão** (SHA) que respondeu e o 401 na rota protegida.
 
-Infraestrutura alvo: ECS Fargate atrás de um ALB (health check em `/api/health/`), RDS
-PostgreSQL com criptografia em repouso (KMS), segredos no Secrets Manager e logs no
-CloudWatch. Staging e produção são contas ou ambientes separados, com a mesma imagem.
+Infraestrutura alvo: ECS Fargate em subnets privadas atrás de um ALB (health check em
+`/api/health/`), RDS PostgreSQL privado e cifrado (KMS), um secret JSON por ambiente no
+Secrets Manager (injetado como `secrets` na task definition, nunca em `environment`), logs
+JSON no CloudWatch e `reconcile_payments` agendado pelo EventBridge Scheduler. As políticas
+IAM de menor privilégio estão em [`infra/iam/`](infra/iam/).
+
+**Passo a passo para subir e gerar evidência real** (CloudWatch, status do ECS, healthcheck
+e saídas da CLI sanitizadas por [`scripts/collect_aws_evidence.sh`](scripts/collect_aws_evidence.sh)):
+[`docs/DEPLOY_AWS.md`](docs/DEPLOY_AWS.md).
 
 ### Estratégia de rollback
 
-| Camada | Gatilho | Ação | Tempo |
-|---|---|---|---|
-| 1. Circuit breaker do ECS | Novas tasks não ficam saudáveis no ALB | O ECS volta sozinho para a versão anterior | Automático |
-| 2. Workflow de deploy | Smoke test pós-deploy falha | Reaplica a task definition capturada antes do deploy | Automático |
-| 3. Manual | Problema percebido depois | Rodar o deploy com o `sha-` anterior | Minutos |
+| Camada | Gatilho | Ação |
+|---|---|---|
+| 1. Circuit breaker do ECS | Novas tasks não ficam saudáveis | O ECS volta sozinho para a versão anterior |
+| 2. Workflow de deploy | Smoke test (saúde, versão ou 401) falha | Reaplica a task definition anterior |
+| 3. Manual | Problema percebido depois | Deploy com o `sha-` anterior, ou `update-service` para a revisão anterior |
 
-Pré-condições que tornam o rollback seguro:
+**Exceção: migration de contract** (marcada com `MIGRATION_PHASE: contract`). Voltar só
+a imagem subiria código incompatível com o banco. O workflow detecta a migration, exige
+confirmação, tira um snapshot do RDS e desliga os rollbacks automáticos. A volta segue um
+runbook: migrations primeiro, imagem depois. Detalhes, com o CPF como caso real de
+expand/backfill/contract: [`docs/ROLLBACK_STRATEGY.md`](docs/ROLLBACK_STRATEGY.md).
 
-- **Imagens imutáveis:** toda versão é um `sha-<commit>`; nunca se implanta `:latest`.
-- **Migrations expand/contract:** cada migration é compatível com o código da versão
-  anterior (adicionar coluna antes de usá-la; remover só na versão seguinte). Assim o
-  rollback do código nunca exige rollback do banco.
-- **Migrations antes da troca de versão:** se falharem, o deploy aborta com a versão
-  atual intacta.
-
-Evolução para produção com mais tráfego: blue/green com CodeDeploy (troca de target group
-no ALB e retorno instantâneo).
-
-> Os workflows foram validados com `actionlint` e `shellcheck`, e os passos de CI foram
-> executados localmente. O deploy não foi executado contra uma conta AWS real.
+> Os workflows passam no `actionlint` e no `shellcheck`, e a task definition renderizada
+> passa na validação do schema oficial da API do ECS. **O deploy ainda não foi executado
+> numa conta AWS real:** a evidência sai da execução do `docs/DEPLOY_AWS.md`.
 
 ## ADR e troubleshooting (diário de bordo)
 

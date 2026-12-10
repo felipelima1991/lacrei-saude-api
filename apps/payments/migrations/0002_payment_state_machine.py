@@ -1,3 +1,4 @@
+# MIGRATION_PHASE: contract — incompatível com o código anterior. Ver docs/ROLLBACK_STRATEGY.md.
 """Máquina de estados da cobrança: a chamada ao provedor sai de dentro da transação.
 
 - `external_id` passa a aceitar nulo (a linha local nasce antes da cobrança no provedor).

@@ -1,0 +1,142 @@
+{
+  "family": "lacrei-api-${ENVIRONMENT}",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "512",
+  "memory": "1024",
+  "runtimePlatform": {
+    "operatingSystemFamily": "LINUX",
+    "cpuArchitecture": "X86_64"
+  },
+  "executionRoleArn": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/lacrei-api-${ENVIRONMENT}-execution",
+  "taskRoleArn": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/lacrei-api-${ENVIRONMENT}-task",
+  "containerDefinitions": [
+    {
+      "name": "api",
+      "image": "${IMAGE}",
+      "essential": true,
+      "portMappings": [
+        {
+          "containerPort": 8000,
+          "protocol": "tcp",
+          "name": "http"
+        }
+      ],
+      "environment": [
+        {
+          "name": "DJANGO_SETTINGS_MODULE",
+          "value": "config.settings.prod"
+        },
+        {
+          "name": "DJANGO_ALLOWED_HOSTS",
+          "value": "${ALLOWED_HOSTS}"
+        },
+        {
+          "name": "CORS_ALLOWED_ORIGINS",
+          "value": "${CORS_ALLOWED_ORIGINS}"
+        },
+        {
+          "name": "CSRF_TRUSTED_ORIGINS",
+          "value": "${CORS_ALLOWED_ORIGINS}"
+        },
+        {
+          "name": "DJANGO_SECURE_SSL_REDIRECT",
+          "value": "${SECURE_SSL_REDIRECT}"
+        },
+        {
+          "name": "RUN_MIGRATIONS",
+          "value": "False"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "value": "INFO"
+        },
+        {
+          "name": "DB_CONN_MAX_AGE",
+          "value": "60"
+        },
+        {
+          "name": "ASAAS_GATEWAY",
+          "value": "${ASAAS_GATEWAY}"
+        },
+        {
+          "name": "ASAAS_API_URL",
+          "value": "${ASAAS_API_URL}"
+        },
+        {
+          "name": "ASAAS_PLATFORM_FEE_PERCENT",
+          "value": "10.00"
+        },
+        {
+          "name": "ASAAS_TIMEOUT_SECONDS",
+          "value": "10"
+        },
+        {
+          "name": "ASAAS_CONNECT_TIMEOUT_SECONDS",
+          "value": "5"
+        },
+        {
+          "name": "ASAAS_MAX_RETRIES",
+          "value": "2"
+        },
+        {
+          "name": "PAYMENT_GATEWAY_LEASE_SECONDS",
+          "value": "90"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "DJANGO_SECRET_KEY",
+          "valueFrom": "${APP_SECRET_ARN}:DJANGO_SECRET_KEY::"
+        },
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "${APP_SECRET_ARN}:DATABASE_URL::"
+        },
+        {
+          "name": "FIELD_ENCRYPTION_KEYS",
+          "valueFrom": "${APP_SECRET_ARN}:FIELD_ENCRYPTION_KEYS::"
+        },
+        {
+          "name": "BLIND_INDEX_KEY",
+          "valueFrom": "${APP_SECRET_ARN}:BLIND_INDEX_KEY::"
+        },
+        {
+          "name": "ASAAS_API_KEY",
+          "valueFrom": "${APP_SECRET_ARN}:ASAAS_API_KEY::"
+        },
+        {
+          "name": "ASAAS_WEBHOOK_TOKEN",
+          "valueFrom": "${APP_SECRET_ARN}:ASAAS_WEBHOOK_TOKEN::"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health/', timeout=4).status == 200 else 1)"
+        ],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 30
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/lacrei-api-${ENVIRONMENT}",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "api"
+        }
+      },
+      "linuxParameters": {
+        "initProcessEnabled": true
+      },
+      "stopTimeout": 35,
+      "user": "app"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 """Healthcheck público usado pelo Docker, ALB e pelo rollback automatizado do CI/CD."""
 
 import logging
+import os
 
 from django.db import DatabaseError, connection, transaction
 from drf_spectacular.utils import extend_schema, inline_serializer
@@ -14,7 +15,11 @@ logger = logging.getLogger(__name__)
 
 _HEALTH_SCHEMA = inline_serializer(
     name="HealthCheck",
-    fields={"status": serializers.CharField(), "database": serializers.CharField()},
+    fields={
+        "status": serializers.CharField(),
+        "database": serializers.CharField(),
+        "version": serializers.CharField(required=False, help_text="SHA do commit da imagem"),
+    },
 )
 
 
@@ -46,4 +51,8 @@ class HealthCheckView(APIView):
         except DatabaseError:
             logger.exception("healthcheck_database_unavailable")
             return Response({"status": "unhealthy", "database": "unavailable"}, status=503)
-        return Response({"status": "healthy", "database": "ok"})
+        # A versão (SHA do commit, fixado no build) permite ao deploy confirmar que quem
+        # responde é a versão nova, não uma task antiga ainda registrada no ALB.
+        return Response(
+            {"status": "healthy", "database": "ok", "version": os.environ.get("APP_VERSION", "")}
+        )

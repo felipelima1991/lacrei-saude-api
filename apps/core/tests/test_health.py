@@ -9,10 +9,13 @@ from apps.core.views import HealthCheckView
 class HealthCheckTests(APITestCase):
     url = "/api/health/"
 
+    @mock.patch.dict("os.environ", {"APP_VERSION": "sha-teste"})
     def test_is_public_and_reports_healthy(self):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "healthy", "database": "ok"})
+        self.assertEqual(
+            response.json(), {"status": "healthy", "database": "ok", "version": "sha-teste"}
+        )
 
     def test_database_down_returns_503_json(self):
         with (

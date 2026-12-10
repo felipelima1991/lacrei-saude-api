@@ -1,3 +1,4 @@
+# MIGRATION_PHASE: contract — incompatível com o código anterior. Ver docs/ROLLBACK_STRATEGY.md.
 """Proteção do CPF, fase 3 de 3 (CONTRACT): remove o CPF em texto puro.
 
 Em produção, esta migration vai numa versão POSTERIOR à que já lê e grava só as colunas

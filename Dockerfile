@@ -78,8 +78,12 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 ENTRYPOINT ["docker/entrypoint.sh"]
 # Sem --access-logfile: o access log estruturado vem do RequestLoggingMiddleware.
+# --timeout 60: acima do pior caso de uma cobrança (chamadas ao Asaas com timeouts e
+# repetições) e igual ao idle timeout padrão do ALB. Abaixo do lease de 90 s: se um worker
+# morrer no meio, o lease expira e a cobrança é retomada (docs/asaas-split.md).
 CMD ["gunicorn", "config.wsgi:application", \
      "--bind", "0.0.0.0:8000", \
      "--workers", "3", \
-     "--timeout", "30", \
+     "--timeout", "60", \
+     "--graceful-timeout", "30", \
      "--error-logfile", "-"]
