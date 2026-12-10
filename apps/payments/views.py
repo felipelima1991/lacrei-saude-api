@@ -34,7 +34,7 @@ class BadGatewayError(exceptions.APIException):
 
 @extend_schema(
     tags=["payments"],
-    summary="Gera a cobrança (com split) de uma consulta",
+    summary="Gera a cobrança (com split) de uma consulta (partes da consulta ou admin)",
     description=(
         "Cria o cliente no Asaas (na primeira cobrança do paciente) e a cobrança com split: "
         "o percentual do profissional vai para a carteira dele e o restante fica com a "
@@ -51,6 +51,10 @@ class BadGatewayError(exceptions.APIException):
 )
 class ChargeAppointmentView(APIView):
     def post(self, request: Request, pk) -> Response:
+        # Escopo antes de qualquer validação: consulta de terceiro responde 404, como uma
+        # inexistente, e não chega a tocar o provedor de pagamentos.
+        if not Appointment.objects.visible_to(request.user).filter(pk=pk).exists():
+            raise exceptions.NotFound("Consulta não encontrada.")
         params = ChargeRequestSerializer(data=request.data)
         params.is_valid(raise_exception=True)
 
@@ -80,6 +84,9 @@ class PaymentViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = PaymentSerializer
     filterset_fields = ["status", "appointment"]
     ordering_fields = ["created_at", "due_date"]
+
+    def get_queryset(self):
+        return Payment.objects.visible_to(self.request.user).select_related("appointment")
 
 
 @extend_schema(

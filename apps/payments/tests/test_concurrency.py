@@ -6,7 +6,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.appointments.tests.test_concurrency import run_concurrently
-from apps.core.testing import make_appointment, make_user
+from apps.core.testing import make_admin, make_appointment
 from apps.payments.models import Payment
 from apps.payments.services.asaas_service import MockAsaasGateway
 
@@ -14,7 +14,7 @@ from apps.payments.services.asaas_service import MockAsaasGateway
 @override_settings(ASAAS_GATEWAY="mock")
 class ConcurrentChargeTests(TransactionTestCase):
     def test_simultaneous_charges_hit_the_gateway_only_once(self):
-        token = str(RefreshToken.for_user(make_user()).access_token)
+        token = str(RefreshToken.for_user(make_admin()).access_token)
         appointment = make_appointment()
         gateway = MockAsaasGateway()  # compartilhado: conta as chamadas de todas as threads
 

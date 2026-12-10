@@ -21,6 +21,7 @@ O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
 - [Como rodar](#como-rodar)
 - [Testes](#testes)
 - [Segurança](#segurança)
+- [Autorização por objeto (BOLA/IDOR)](#autorização-por-objeto-bolaidor)
 - [Pagamentos com split (Asaas)](#pagamentos-com-split-asaas)
 - [CI/CD, deploy na AWS e rollback](#cicd-deploy-na-aws-e-rollback)
 - [ADR e troubleshooting (diário de bordo)](#adr-e-troubleshooting-diário-de-bordo)
@@ -34,9 +35,12 @@ O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
 - **Erros 100% em JSON** num formato único, inclusive 404 e 500 fora do DRF.
 - **Sem agendamento duplo nem cobrança dupla sob concorrência**, garantido no banco e
   testado com threads reais.
-- **188 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
+- **Autorização por objeto (BOLA/IDOR):** admin, profissional e paciente só leem e alteram
+  o que lhes pertence, com 52 testes de acesso indevido (GET, PUT, PATCH e DELETE em
+  registros de terceiros).
+- **241 testes, 99% de cobertura (branch)**. Cada bug encontrado durante o
   desenvolvimento virou um teste de regressão, e a suíte foi validada por mutação
-  (12 de 12 bugs reintroduzidos foram detectados).
+  (12 de 12 bugs reintroduzidos foram detectados; na autorização, 8 de 8).
 - **Pipeline com rollback em três camadas** e imagens imutáveis por SHA.
 
 ## Decisões de domínio
@@ -138,14 +142,22 @@ python -c "import secrets; print(secrets.token_urlsafe(64))"
 docker compose up --build
 ```
 
-Em outro terminal, crie dados de demonstração e um usuário `demo`:
+Em outro terminal, crie dados de demonstração e um usuário por perfil:
 
 ```bash
 docker compose exec api python manage.py seed_demo --password 'Escolha-Uma-Senha!'
 ```
 
-Abra `http://localhost:8000/api/docs/`, faça `POST /api/v1/auth/token/` com
-`demo` e a senha escolhida, clique em **Authorize** e cole o `access`.
+Abra `http://localhost:8000/api/docs/`, faça `POST /api/v1/auth/token/` com um dos
+usuários abaixo e a senha escolhida, clique em **Authorize** e cole o `access`.
+
+| Usuário | Perfil | O que enxerga |
+|---|---|---|
+| `demo` | admin | Tudo |
+| `maria`, `rafael` | profissional | A própria agenda e os próprios pacientes (só nome social) |
+| `alex`, `bia` | paciente | O próprio cadastro, as próprias consultas e cobranças |
+
+Para ver o isolamento: entre como `alex` e tente abrir uma consulta da `bia` (404).
 
 Para validar a imagem de produção localmente (gunicorn, usuário não-root, settings de
 produção) na porta 8001:
@@ -199,6 +211,7 @@ não SQLite, porque depende de recursos do banco (constraint parcial e `SELECT .
 |---|---|
 | CRUD e regras | Todos os endpoints, filtros, paginação, validações, `PROTECT` (409) |
 | Autenticação | JWT obrigatório em todas as rotas protegidas, token inválido, refresh com rotação, limite de tentativas no login |
+| Controle de acesso (BOLA/IDOR) | Cada perfil tentando GET, PUT, PATCH e DELETE em pacientes, profissionais, consultas e cobranças de terceiros (404/403), regras por campo, ausência de enumeração |
 | XSS e SQL injection | Payloads com tags, handlers, entidades codificadas e duplamente codificadas; SQLi em filtros e no corpo |
 | LGPD | CPF ausente de respostas, listagens, schema e logs; observações fora das listagens |
 | Concorrência | 8 agendamentos simultâneos geram 1 consulta; 6 cobranças simultâneas geram 1 chamada ao provedor (`TransactionTestCase` + threads) |
@@ -213,7 +226,7 @@ vez, para confirmar que algum teste falha. Os 12 foram detectados.
 
 | Risco (OWASP Top 10 2021) | Mitigação |
 |---|---|
-| A01 Controle de acesso | JWT obrigatório por padrão (`IsAuthenticated` global; exceções explícitas). UUID como chave primária impede enumeração de registros (IDOR por sequência). |
+| A01 Controle de acesso | JWT obrigatório por padrão. Autorização por objeto em todos os recursos (veja a seção seguinte). UUID como chave primária impede enumeração por sequência. |
 | A02 Falhas criptográficas | HSTS, redirecionamento para HTTPS e cookies `Secure` em produção. Segredos só por variável de ambiente. Hash de senha padrão do Django (PBKDF2). |
 | A03 Injeção | Somente ORM, sem SQL cru. Texto livre sanitizado com `nh3` (veja ADR-02). Apenas JSON é aceito (formulários dão 415). |
 | A04 Design inseguro | Constraint parcial no banco contra agendamento duplo; lock e `OneToOne` contra cobrança dupla; webhook fecha quando o token não está configurado. |
@@ -224,6 +237,38 @@ vez, para confirmar que algum teste falha. Os 12 foram detectados.
 Headers enviados em todas as respostas: `X-Frame-Options: DENY`,
 `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`,
 `Cross-Origin-Opener-Policy: same-origin`.
+
+## Autorização por objeto (BOLA/IDOR)
+
+UUID dificulta adivinhar IDs, mas não é controle de acesso. O controle vem de duas
+camadas, em [`apps/core/permissions.py`](apps/core/permissions.py):
+
+1. **Escopo (`get_queryset` → `visible_to(user)`):** define o que o usuário pode *saber
+   que existe*. Fora do escopo, a resposta é **404**, igual a um ID inexistente: não há
+   como descobrir se um registro de terceiro existe.
+2. **Ação (permissões do DRF e regras de campo no serializer):** define o que o usuário
+   pode *fazer* com o que vê. Ação proibida: **403**.
+
+Perfis: **admin** (`is_staff`), **profissional** (usuário vinculado a um `Professional`) e
+**paciente** (usuário vinculado a um `Patient`). Só o admin vincula contas.
+
+| Recurso | Ver | Criar | Editar | Excluir |
+|---|---|---|---|---|
+| Profissionais | Todos os autenticados (diretório para agendar); carteira Asaas só o dono e o admin | Admin | O próprio ou admin | Admin |
+| Pacientes | Admin: todos. Paciente: a si. Profissional: quem atende, só id e nome social | Admin | O próprio ou admin | Admin |
+| Consultas | Só as partes e o admin | Admin; paciente para si (sem valor); profissional na própria agenda | As partes, com regras por campo | Admin (as partes cancelam pelo status) |
+| Cobranças | Só as partes da consulta e o admin | As partes ou admin | — | — |
+
+Regras por campo em consultas: só o admin transfere a consulta para outra pessoa; valor
+e status "realizada" são do profissional; o paciente remarca, anota e cancela. Um ID de
+paciente fora do escopo recebe o mesmo 400 de um ID inexistente.
+
+Ações exclusivas de admin (criar e excluir cadastros, excluir consultas) respondem 403
+antes de buscar o registro, para qualquer ID: a resposta não depende de o registro existir.
+
+Testes em `apps/*/tests/test_access_control.py`: dois "mundos" isolados (profissional A
+atende paciente A; B atende B), e cada perfil de um mundo tenta ler, alterar e apagar o
+outro. Removendo cada proteção, uma de cada vez, a suíte falha (8 de 8).
 
 ## Pagamentos com split (Asaas)
 
@@ -351,9 +396,8 @@ configuração sensível vinda de variáveis de ambiente (`django-environ`).
 
 ## Limitações e melhorias propostas
 
-- **Permissões por papel:** hoje qualquer usuário autenticado acessa todos os registros.
-  Próximo passo: papéis (admin, profissional, paciente), com profissionais vendo só as
-  próprias consultas (permissão por objeto).
+- **Autocadastro:** hoje só o admin cria cadastros e vincula contas. Um fluxo de cadastro
+  de paciente com verificação de e-mail é o próximo passo de produto.
 - **Integração Asaas real:** validar o [checklist](docs/asaas-split.md#checklist-de-validação-antes-de-asaas_gatewayhttp)
   contra o sandbox; implementar reconciliação após timeout (busca por
   `externalReference`) e busca de cliente por CPF antes de criar.

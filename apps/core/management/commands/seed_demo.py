@@ -1,7 +1,12 @@
-"""Popula o banco com dados de demonstração e um usuário para testar a API no Swagger.
+"""Popula o banco com dados de demonstração e um usuário por perfil para testar a API.
 
 Uso: python manage.py seed_demo [--password SENHA]
-Idempotente: rodar de novo não duplica registros.
+Idempotente: rodar de novo não duplica registros. Todos os usuários recebem a mesma senha:
+- demo   -> admin (vê tudo)
+- maria  -> profissional "Dra. Maria Fernanda"
+- rafael -> profissional "Dr. Rafael Andrade"
+- alex   -> paciente "Alex Souza"
+- bia    -> paciente "Bia Lima"
 """
 
 import secrets
@@ -19,6 +24,8 @@ from apps.patients.models import Patient
 from apps.professionals.models import Professional
 
 DEMO_USERNAME = "demo"
+PROFESSIONAL_USERNAMES = ["maria", "rafael"]
+PATIENT_USERNAMES = ["alex", "bia"]
 
 PROFESSIONALS = [
     {
@@ -58,15 +65,20 @@ class Command(BaseCommand):
             raise CommandError("seed_demo só roda com DEBUG=True (ou --force, fora de produção).")
 
         password = options["password"] or secrets.token_urlsafe(12)
-        user, _ = get_user_model().objects.get_or_create(username=DEMO_USERNAME)
-        user.set_password(password)
-        user.save()
+        self._user(DEMO_USERNAME, password, is_staff=True)
 
         professionals = [
-            Professional.objects.update_or_create(contact=p["contact"], defaults=p)[0]
-            for p in PROFESSIONALS
+            Professional.objects.update_or_create(
+                contact=data["contact"], defaults={**data, "user": self._user(username, password)}
+            )[0]
+            for data, username in zip(PROFESSIONALS, PROFESSIONAL_USERNAMES, strict=True)
         ]
-        patients = [Patient.objects.update_or_create(cpf=p["cpf"], defaults=p)[0] for p in PATIENTS]
+        patients = [
+            Patient.objects.update_or_create(
+                cpf=data["cpf"], defaults={**data, "user": self._user(username, password)}
+            )[0]
+            for data, username in zip(PATIENTS, PATIENT_USERNAMES, strict=True)
+        ]
 
         base = (timezone.now() + timedelta(days=7)).replace(minute=0, second=0, microsecond=0)
         plans = [
@@ -87,5 +99,17 @@ class Command(BaseCommand):
             f"  {Professional.objects.count()} profissionais, {Patient.objects.count()} "
             f"pacientes, {Appointment.objects.count()} consultas"
         )
-        self.stdout.write(f"  Usuário: {DEMO_USERNAME}  Senha: {password}")
+        self.stdout.write(f"  Usuário: {DEMO_USERNAME} (admin)  Senha: {password}")
+        self.stdout.write(
+            f"  Profissionais: {', '.join(PROFESSIONAL_USERNAMES)}  |  "
+            f"Pacientes: {', '.join(PATIENT_USERNAMES)}  (mesma senha)"
+        )
         self.stdout.write("  Token: POST /api/v1/auth/token/  |  Docs: /api/docs/")
+
+    @staticmethod
+    def _user(username: str, password: str, *, is_staff: bool = False):
+        user, _ = get_user_model().objects.get_or_create(username=username)
+        user.is_staff = is_staff
+        user.set_password(password)
+        user.save()
+        return user

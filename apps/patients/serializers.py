@@ -1,24 +1,68 @@
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 from rest_framework.validators import UniqueValidator
 
 from apps.core.fields import SanitizedCharField
+from apps.core.permissions import is_admin, owns, request_user
 from apps.patients.models import Patient
 from apps.patients.validators import normalize_cpf
 
+# Campos que quem não é o próprio paciente nem admin (ex.: o profissional que o atende)
+# deixa de receber: para agendar e atender basta o nome social.
+THIRD_PARTY_FIELDS = ("id", "social_name")
 
-class PatientSerializer(serializers.ModelSerializer):
+
+class ProfileAwareRepresentationMixin:
+    """Mascaramento por perfil: o próprio paciente e o admin veem e-mail e CPF mascarado;
+    terceiros com acesso legítimo (o profissional dele) veem só a identificação mínima."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        user = request_user(self)
+        if is_admin(user) or owns(user, instance):
+            return data
+        return {key: data[key] for key in THIRD_PARTY_FIELDS if key in data}
+
+
+class PatientSerializer(ProfileAwareRepresentationMixin, serializers.ModelSerializer):
     """Detalhe e escrita. O CPF entra, mas nunca sai completo."""
 
     social_name = SanitizedCharField(max_length=150)
     cpf = serializers.CharField(write_only=True, required=False, max_length=14)
     cpf_masked = serializers.CharField(read_only=True)
     email = serializers.EmailField(max_length=254)
+    user = serializers.PrimaryKeyRelatedField(
+        queryset=get_user_model().objects.all(),
+        required=False,
+        allow_null=True,
+        validators=[
+            UniqueValidator(
+                queryset=Patient.objects.all(),
+                message="Este usuário já está vinculado a outro paciente.",
+            )
+        ],
+        help_text="Conta de acesso vinculada. Só o admin define.",
+    )
 
     class Meta:
         model = Patient
-        fields = ["id", "social_name", "cpf", "cpf_masked", "email", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "social_name",
+            "cpf",
+            "cpf_masked",
+            "email",
+            "user",
+            "created_at",
+            "updated_at",
+        ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_user(self, value):
+        if not is_admin(request_user(self)):
+            raise exceptions.PermissionDenied("Só o admin pode vincular a conta de acesso.")
+        return value
 
     def validate_email(self, value: str) -> str:
         return value.strip().lower()
@@ -46,7 +90,7 @@ class PatientSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class PatientListSerializer(serializers.ModelSerializer):
+class PatientListSerializer(ProfileAwareRepresentationMixin, serializers.ModelSerializer):
     """Listagem: sem CPF, nem mascarado."""
 
     class Meta:

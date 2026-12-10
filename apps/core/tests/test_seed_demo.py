@@ -1,5 +1,6 @@
 from io import StringIO
 
+from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 
@@ -27,6 +28,15 @@ class SeedDemoTests(TestCase):
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 200)
+
+    def test_creates_one_login_per_profile(self):
+        self.run_seed("--password", "Senha-Demo-123!")
+        maria = Professional.objects.get(social_name="Dra. Maria Fernanda")
+        alex = Patient.objects.get(social_name="Alex Souza")
+        self.assertEqual(maria.user.username, "maria")
+        self.assertEqual(alex.user.username, "alex")
+        self.assertTrue(get_user_model().objects.get(username="demo").is_staff)
+        self.assertFalse(maria.user.is_staff)
 
     def test_is_idempotent(self):
         self.run_seed()

@@ -1,10 +1,16 @@
 from decimal import Decimal
 
 from django.utils import timezone
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 
 from apps.appointments.models import Appointment
 from apps.core.fields import SanitizedCharField
+from apps.core.permissions import (
+    is_admin,
+    patient_profile,
+    professional_profile,
+    request_user,
+)
 from apps.patients.models import Patient
 from apps.patients.serializers import PatientSummarySerializer
 from apps.professionals.models import Professional
@@ -16,10 +22,18 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
     professional = serializers.PrimaryKeyRelatedField(queryset=Professional.objects.all())
     professional_detail = ProfessionalSummarySerializer(source="professional", read_only=True)
+    # O queryset real é restrito ao escopo do usuário em __init__: um paciente fora do
+    # escopo recebe o mesmo 400 "objeto não existe" de um ID inexistente (sem enumeração).
     patient = serializers.PrimaryKeyRelatedField(queryset=Patient.objects.all())
     patient_detail = PatientSummarySerializer(source="patient", read_only=True)
     price = serializers.DecimalField(
-        max_digits=10, decimal_places=2, min_value=Decimal("0.00"), coerce_to_string=True
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        coerce_to_string=True,
+        required=False,
+        help_text="Definido pelo profissional ou pelo admin. Agendado pelo paciente: 0.00 "
+        "até o profissional definir.",
     )
     notes = SanitizedCharField(max_length=2000, required=False, allow_blank=True, multiline=True)
 
@@ -44,6 +58,17 @@ class AppointmentSerializer(serializers.ModelSerializer):
         # com mensagem clara; a constraint no banco segue cobrindo a corrida (-> 409).
         validators = []
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        user = request_user(self)
+        if user is not None:
+            self.fields["patient"].queryset = Patient.objects.visible_to(user)
+        # Valor é obrigatório para quem o define (admin e profissional); o paciente agenda
+        # sem valor e a consulta nasce com 0.00 até o profissional definir.
+        self.fields["price"].required = (
+            user is None or is_admin(user) or professional_profile(user) is not None
+        )
+
     def validate_date(self, value):
         # Em updates, só valida se a data mudou: permite editar observações de uma
         # consulta já realizada sem "reagendá-la" para o futuro.
@@ -54,8 +79,48 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        self._apply_role_rules(attrs)
         self._validate_slot_available(attrs)
         return attrs
+
+    def _apply_role_rules(self, attrs) -> None:
+        """Autorização por campo (403). O escopo (404) já foi aplicado pela view."""
+        user = request_user(self)
+        if user is None or is_admin(user):
+            return
+
+        my_professional = professional_profile(user)
+        my_patient = patient_profile(user)
+        if self.instance is None:
+            as_professional = my_professional is not None and (
+                attrs["professional"].pk == my_professional.pk
+            )
+            as_patient = my_patient is not None and attrs["patient"].pk == my_patient.pk
+            if not (as_professional or as_patient):
+                raise exceptions.PermissionDenied("Você só pode agendar consultas em que é parte.")
+            if not as_professional:
+                if attrs.get("price", Decimal("0.00")) != Decimal("0.00"):
+                    raise exceptions.PermissionDenied(
+                        "Só o profissional ou o admin define o valor."
+                    )
+                attrs["price"] = Decimal("0.00")
+            return
+
+        instance = self.instance
+        is_the_professional = (
+            my_professional is not None and instance.professional_id == my_professional.pk
+        )
+        changed = {field for field, value in attrs.items() if getattr(instance, field) != value}
+        forbidden = changed & {"professional", "patient"}  # ninguém além do admin transfere
+        if not is_the_professional:
+            if "price" in changed:
+                forbidden.add("price")
+            if "status" in changed and attrs["status"] != Appointment.Status.CANCELLED:
+                forbidden.add("status")
+        if forbidden:
+            raise exceptions.PermissionDenied(
+                f"Seu perfil não pode alterar: {', '.join(sorted(forbidden))}."
+            )
 
     def _validate_slot_available(self, attrs) -> None:
         """Checagem amigável; a garantia real é a UniqueConstraint (corrida -> 409)."""

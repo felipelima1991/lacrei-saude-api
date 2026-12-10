@@ -2,6 +2,20 @@ from django.db import models
 
 from apps.appointments.models import Appointment
 from apps.core.models import BaseModel
+from apps.core.permissions import is_admin
+
+
+class PaymentQuerySet(models.QuerySet):
+    def visible_to(self, user) -> "PaymentQuerySet":
+        """Mesmo escopo das consultas: só as partes da consulta (e o admin) veem a cobrança."""
+        if is_admin(user):
+            return self.all()
+        if not (user and user.is_authenticated):
+            return self.none()
+        return self.filter(
+            models.Q(appointment__patient__user=user)
+            | models.Q(appointment__professional__user=user)
+        )
 
 
 class Payment(BaseModel):
@@ -38,6 +52,8 @@ class Payment(BaseModel):
     platform_fee_percent = models.DecimalField(max_digits=5, decimal_places=2)
     professional_split_percent = models.DecimalField(max_digits=5, decimal_places=2)
     professional_wallet_id = models.CharField(max_length=64)
+
+    objects = PaymentQuerySet.as_manager()
 
     class Meta:
         ordering = ["-created_at"]

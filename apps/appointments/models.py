@@ -5,8 +5,19 @@ from django.db import models
 from django.db.models import Q
 
 from apps.core.models import BaseModel
+from apps.core.permissions import is_admin
 from apps.patients.models import Patient
 from apps.professionals.models import Professional
+
+
+class AppointmentQuerySet(models.QuerySet):
+    def visible_to(self, user) -> "AppointmentQuerySet":
+        """Escopo: admin vê todas; os demais só as consultas em que são parte."""
+        if is_admin(user):
+            return self.all()
+        if not (user and user.is_authenticated):
+            return self.none()
+        return self.filter(Q(patient__user=user) | Q(professional__user=user))
 
 
 class Appointment(BaseModel):
@@ -44,6 +55,8 @@ class Appointment(BaseModel):
     )
     # Dado pessoal sensível de saúde (LGPD art. 5º, II): nunca logado, omitido em listagens.
     notes = models.TextField("observações", blank=True, default="", max_length=2000)
+
+    objects = AppointmentQuerySet.as_manager()
 
     class Meta:
         ordering = ["date"]

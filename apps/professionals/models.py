@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 
 from apps.core.models import BaseModel
@@ -19,6 +20,16 @@ class Professional(BaseModel):
         max_length=254,
         unique=True,
         help_text="E-mail ou telefone brasileiro, armazenado normalizado.",
+    )
+    # Conta de acesso da pessoa profissional: base da autorização por objeto (ela edita o
+    # próprio cadastro e vê só as próprias consultas). Nulo = cadastro sem login.
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="professional_profile",
+        verbose_name="usuário",
     )
     # Carteira do profissional no Asaas: destino do split. Vazio = ainda não pode receber.
     asaas_wallet_id = models.CharField("wallet ID no Asaas", max_length=64, blank=True, default="")

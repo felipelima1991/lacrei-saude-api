@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.appointments.models import Appointment
-from apps.core.testing import future, make_patient, make_professional, make_user
+from apps.core.testing import future, make_admin, make_patient, make_professional
 
 
 def run_concurrently(n: int, fn) -> list:
@@ -37,7 +37,7 @@ def run_concurrently(n: int, fn) -> list:
 
 class ConcurrentBookingTests(TransactionTestCase):
     def test_simultaneous_bookings_for_same_slot_create_exactly_one(self):
-        token = str(RefreshToken.for_user(make_user()).access_token)
+        token = str(RefreshToken.for_user(make_admin()).access_token)
         professional, patient = make_professional(), make_patient()
         payload = {
             "date": future().isoformat(),
