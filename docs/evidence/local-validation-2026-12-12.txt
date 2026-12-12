@@ -1,0 +1,22 @@
+# Validação local — 2026-12-12T02:07Z — commit 27404d1
+# Mesmas variáveis do job de testes da CI (chaves descartáveis de teste). PostgreSQL 16 local.
+
+## ruff check
+All checks passed!
+
+## ruff format --check
+108 files already formatted
+
+## makemigrations --check
+No changes detected
+
+## testes + cobertura
+Ran 309 tests in 7.339s
+
+OK
+Destroying test database for alias 'default'...
+53 files skipped due to complete coverage.
+TOTAL                                        1594      8    244      8    99%
+
+## OpenAPI (spectacular --validate --fail-on-warn)
+rc=0
