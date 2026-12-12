@@ -1,0 +1,74 @@
+{
+  "generated_at": "2026-12-12T02:21:43.123575+00:00",
+  "base_url": "https://api-sandbox.asaas.com/v3",
+  "split_tested": false,
+  "all_ok": false,
+  "steps": [
+    {
+      "step": "1. chave inválida → 401",
+      "ok": false,
+      "ms": 640,
+      "error": "AssertionError",
+      "message": "chave inválida foi aceita"
+    },
+    {
+      "step": "2. cria cliente",
+      "ok": true,
+      "ms": 981,
+      "customer_id": "cus_000010362019",
+      "cpf": "***042095**"
+    },
+    {
+      "step": "3. cria cobrança",
+      "ok": true,
+      "ms": 1343,
+      "charge_id": "pay_0_i1dpcek6dncqul",
+      "status": "PENDING",
+      "split": false
+    },
+    {
+      "step": "4. consulta cobrança por id",
+      "ok": true,
+      "ms": 424,
+      "status": "PENDING"
+    },
+    {
+      "step": "5. busca por externalReference",
+      "ok": true,
+      "ms": 437,
+      "found": "pay_0_i1dpcek6dncqul"
+    },
+    {
+      "step": "6. erro de validação → 400 não repetível",
+      "ok": true,
+      "ms": 377,
+      "http_status": 400,
+      "codes": [
+        "invalid_customer"
+      ]
+    },
+    {
+      "step": "7. resposta perdida → retomada sem cobrança dupla",
+      "ok": true,
+      "ms": 2914,
+      "charges_created_at_gateway": 1,
+      "attempts": 2,
+      "status": "awaiting_payment",
+      "split": false
+    },
+    {
+      "step": "8. webhook: token, aplicação e duplicata",
+      "ok": true,
+      "ms": 57,
+      "wrong_token": 401,
+      "first": "applied",
+      "repeated": "duplicate"
+    },
+    {
+      "step": "9. limpeza do sandbox e do banco local",
+      "ok": true,
+      "ms": 1271,
+      "charges_removed_from_sandbox": 2
+    }
+  ]
+}
