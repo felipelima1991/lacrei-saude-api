@@ -1,0 +1,30 @@
+# Deploy de demonstração no Render (NÃO é AWS)
+# Coletado em: 2026-12-12T04:09:36Z por curl a partir de máquina local
+# Imagem: ghcr.io/felipelima1991/lacrei-saude-api:sha-d6b4a32fb2e884ed881c6cde860c099632c52f2b
+
+$ curl -s https://lacrei-saude-api-demo.onrender.com/api/health/
+{"status":"healthy","database":"ok","version":"d6b4a32fb2e884ed881c6cde860c099632c52f2b"}
+[HTTP 200]
+
+$ curl -s https://lacrei-saude-api-demo.onrender.com/api/v1/patients/   (sem token)
+{"error":{"status_code":401,"code":"not_authenticated","message":"As credenciais de autenticação não foram fornecidas.","details":{}}}
+[HTTP 401]
+
+$ curl -sI https://lacrei-saude-api-demo.onrender.com/api/docs/ (Swagger UI)
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+referrer-policy: same-origin
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+x-content-type-options: nosniff
+x-frame-options: DENY
+
+$ curl -s https://lacrei-saude-api-demo.onrender.com/api/schema/ | head -c 200
+openapi: 3.0.3
+info:
+  title: Lacrei Saúde — API de Consultas
+  version: 1.0.0
+  description: |-
+    API de gerenciamento de profissionais de saúde, pacientes, consultas e cobranças com split de 
+
+$ curl -s -X POST https://lacrei-saude-api-demo.onrender.com/api/v1/auth/token/ -d '{"username":"naoexiste","password":"errada"}'   (login inválido)
+[HTTP 401]

@@ -12,6 +12,10 @@ O foco é segurança de dados sensíveis e inclusão da comunidade LGBTQIAPN+.
 **Em 2 minutos:** `docker compose up`, `seed_demo` e Swagger em
 `http://localhost:8000/api/docs/` ([passo a passo](#como-rodar)).
 
+**Demo no ar (Render, não é AWS):** [Swagger](https://lacrei-saude-api-demo.onrender.com/api/docs/)
+· [health](https://lacrei-saude-api-demo.onrender.com/api/health/). Plano gratuito: a primeira
+requisição depois de um período ocioso leva cerca de 50 s ([detalhes](#deploy-de-demonstração-render-não-é-aws)).
+
 ## Sumário
 
 - [Destaques](#destaques)
@@ -364,6 +368,24 @@ expand/backfill/contract: [`docs/ROLLBACK_STRATEGY.md`](docs/ROLLBACK_STRATEGY.m
 > Os workflows passam no `actionlint` e no `shellcheck`, e a task definition renderizada
 > passa na validação do schema oficial da API do ECS. **O deploy ainda não foi executado
 > numa conta AWS real:** a evidência sai da execução do `docs/DEPLOY_AWS.md`.
+
+### Deploy de demonstração (Render, não é AWS)
+
+A conta AWS não pôde ser ativada (cartão recusado na verificação de US$ 1). Para a API
+poder ser testada rodando de verdade, a **mesma imagem** publicada pela CI
+(`sha-d6b4a32…`, sem rebuild) foi implantada no plano gratuito do Render, com PostgreSQL
+gerenciado na rede privada e o gateway de pagamento em modo `mock`.
+
+- **URL:** https://lacrei-saude-api-demo.onrender.com
+  ([Swagger](https://lacrei-saude-api-demo.onrender.com/api/docs/) ·
+  [health](https://lacrei-saude-api-demo.onrender.com/api/health/))
+- **Evidência:** [`docs/evidence/render-demo-2026-12-12.txt`](docs/evidence/render-demo-2026-12-12.txt):
+  health 200 com `database: ok` e versão igual ao SHA, 401 sem token, headers de segurança.
+- **Diferenças em relação à arquitetura alvo e limitações** (cold start, banco Free que
+  expira em 30 dias, sem rollback automático): [`docs/DEPLOY_RENDER_DEMO.md`](docs/DEPLOY_RENDER_DEMO.md).
+
+Isso **não** conta como evidência do deploy ECS/Fargate. Esse deploy continua pendente,
+com o runbook pronto.
 
 ## ADR e troubleshooting (diário de bordo)
 
